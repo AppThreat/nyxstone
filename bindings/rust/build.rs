@@ -10,7 +10,10 @@ const ENV_FORCE_FFI_LINKING: &str = "NYXSTONE_LINK_FFI";
 fn main() {
     let headers = [
         "nyxstone/include/nyxstone.h",
+        "nyxstone/include/nyxstone_structured.h",
         "nyxstone/src/ELFStreamerWrapper.h",
+        "nyxstone/src/StructuredBuilder.h",
+        "nyxstone/src/StructuredTarget.h",
         "nyxstone/src/Target/AArch64/MCTargetDesc/AArch64FixupKinds.h",
         "nyxstone/src/Target/AArch64/MCTargetDesc/AArch64MCExpr.h",
         "src/nyxstone_ffi.hpp",
@@ -19,6 +22,13 @@ fn main() {
     let sources = [
         "nyxstone/src/nyxstone.cpp",
         "nyxstone/src/ELFStreamerWrapper.cpp",
+        "nyxstone/src/StructuredAArch64.cpp",
+        "nyxstone/src/StructuredARM.cpp",
+        "nyxstone/src/StructuredInstruction.cpp",
+        "nyxstone/src/StructuredMips.cpp",
+        "nyxstone/src/StructuredPPC.cpp",
+        "nyxstone/src/StructuredRISCV.cpp",
+        "nyxstone/src/StructuredX86.cpp",
         "src/nyxstone_ffi.cpp",
     ];
 
