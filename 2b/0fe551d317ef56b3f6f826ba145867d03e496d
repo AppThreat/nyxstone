@@ -1,0 +1,23 @@
+src/StructuredMips.cpp
+  s_aed2f0bc5388a9::t_d59b3d2d438638 1-203
+src/StructuredPPC.cpp
+  s_aed2f0bc5388a9::t_3f88c6b6c3fd55 1-158
+src/StructuredRISCV.cpp
+  s_aed2f0bc5388a9::t_8c909203eda049 1-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2b0fe551d317ef56b3f6f826ba145867d03e496d",
+  "prompts": {},
+  "sessions": {
+    "s_aed2f0bc5388a9": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_a10f7f18-7410-441a-a3d2-4d2dd3e68a60",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
