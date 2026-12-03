@@ -497,6 +497,19 @@ def test_mips_loads_and_stores():
     assert shape(access(sc)) == ("Write", "$1", None, 1, 0, 4, "None_")
 
 
+def test_mips32_and_big_endian_variants_decode_the_same_way():
+    # The corpus has only mips64el builds. These are assembled with llvm-mc for the test: big-endian MIPS32,
+    # little-endian MIPS32 and big-endian MIPS64.
+    (lw,) = decode("mips-unknown-linux-gnu", "", 0x1000, "8fa80008")  # lw $8, 8($sp)
+    assert shape(access(lw)) == ("Read", "$sp", None, 1, 8, 4, "None_")
+    jr, slot = decode("mips-unknown-linux-gnu", "", 0x1000, "03e00008" "00000000")  # jr $ra; nop
+    assert jr.kind.name == "Return" and slot.in_delay_slot
+    (sw,) = decode("mipsel-unknown-linux-gnu", "", 0x1000, "0400bfaf")  # sw $ra, 4($sp)
+    assert shape(access(sw)) == ("Write", "$sp", None, 1, 4, 4, "None_")
+    (ld,) = decode("mips64-unknown-linux-gnu", "", 0x1000, "dfa80010")  # ld $8, 16($sp)
+    assert shape(access(ld)) == ("Read", "$sp", None, 1, 16, 8, "None_")
+
+
 def test_mips_return_and_delay_slot():
     triple = "mips64el-unknown-linux-gnu"
     # zig/linux-mips64el-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x10e88: jr $ra, then daddiu $sp, $sp, 32
