@@ -384,6 +384,17 @@ StructuredInstruction StructuredBuilder::build(
     case llvm::Triple::x86_64:
         decode_x86(context, out);
         break;
+    case llvm::Triple::aarch64:
+    case llvm::Triple::aarch64_be:
+    case llvm::Triple::aarch64_32:
+        decode_aarch64(context, out);
+        break;
+    case llvm::Triple::arm:
+    case llvm::Triple::armeb:
+    case llvm::Triple::thumb:
+    case llvm::Triple::thumbeb:
+        decode_arm(context, out);
+        break;
     default:
         break;
     }
