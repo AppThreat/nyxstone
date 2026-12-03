@@ -12,6 +12,7 @@
 #include <llvm/MC/MCInstrAnalysis.h>
 #pragma GCC diagnostic pop
 
+#include <algorithm>
 #include <cctype>
 
 namespace nyxstone::structured {
@@ -175,6 +176,26 @@ namespace {
         }
         for (uint32_t index = 0; index < registers; ++index) {
             set_operand_role(out, list_start + index, "register_list", 0);
+        }
+        // LLVM describes the first register of the list as an ordinary operand, so it counts as a use even in a load.
+        // The registers of the list are written by a load and read by a store.
+        const bool loads = access.direction == AccessDirection::Read;
+        for (uint32_t index = 0; index < registers; ++index) {
+            StructuredOperand& operand = out.operands[list_start + index];
+            if (operand.kind != OperandKind::Register) {
+                continue;
+            }
+            operand.is_def = loads;
+            operand.is_use = !loads;
+            auto same = [&](const RegisterAccess& entry) { return entry.reg == operand.reg && !entry.implicit; };
+            // a register that is also the base stays where the base put it
+            if (operand.reg == access.base) {
+                continue;
+            }
+            out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(), same), out.regs_read.end());
+            out.regs_written.erase(
+                std::remove_if(out.regs_written.begin(), out.regs_written.end(), same), out.regs_written.end());
+            (loads ? out.regs_written : out.regs_read).push_back(RegisterAccess { operand.reg, false, false });
         }
         // Thumb-1 `ldm r0!, {...}` has no separate writeback operand: the base is updated unless it is in the list.
         if (name_is(ctx, "tLDMIA")) {

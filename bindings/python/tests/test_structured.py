@@ -321,6 +321,11 @@ def test_arm_push_and_pop_use_the_register_list_for_the_size():
     assert shape(access(pop)) == ("Read", "sp", None, 1, 0, 8, "PostIndex")
     # LLVM's analysis does not call a pop into pc a return, and this library does
     assert pop.is_return and pop.kind.name == "Return"
+    # the register list is written by a pop, including its first register, which LLVM lists as a plain operand
+    assert regs(pop.regs_written) == {"sp", "r3", "pc"}
+    assert regs(pop.regs_read) == {"sp"}
+    assert regs(push.regs_read) == {"sp", "r3", "lr"}
+    assert regs(push.regs_written) == {"sp"}
 
 
 def test_arm_condition_code_on_a_conditional_return():
