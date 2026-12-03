@@ -1,0 +1,14 @@
+src/nyxstone.cpp
+  h_6a4cc5cdf68def 4,242-250,725,728,817-818,820,823-825,860-866,912-916
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "219c95d3f77a65986dce65dc12bad9046419cbed",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
