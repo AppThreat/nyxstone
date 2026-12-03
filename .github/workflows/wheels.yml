@@ -1,14 +1,20 @@
-# DRAFT: binary wheels of the Python binding with LLVM 18 linked statically.
+# Binary wheels of the Python binding, with LLVM 20 linked statically.
 #
 # Distribution name: appthreat-nyxstone (import names unchanged: nyxstone, nyxstone_cpp).
 # Build configuration: [tool.cibuildwheel] in bindings/python/pyproject.toml, helper scripts in
-# bindings/python/ci/. Nothing here publishes anything: the wheels are uploaded as workflow
-# artifacts only. See the marked placeholder at the bottom for trusted publishing.
+# bindings/python/ci/.
 #
-# Verified by hand before this file was written (see the spike notes): cibuildwheel 4.3.5 on an
-# Apple silicon Mac for macOS arm64, manylinux_2_28 aarch64 and x86_64, and musllinux_1_2 aarch64;
-# Windows x64 by plain `pip wheel` on a Windows 11 VM. Not run on GitHub: this workflow itself,
-# musllinux x86_64, macOS x86_64.
+# Jobs:
+#   wheels        builds CPython 3.10 and 3.11 wheels and one abi3 wheel (CPython 3.12 and later) per platform
+#   test-wheels   installs each wheel into a clean environment of every supported CPython and runs the tests
+#   publish       uploads to PyPI with trusted publishing, only for a v* tag
+#
+# A run started by hand (workflow_dispatch) or by a pull request builds and tests everything and publishes nothing.
+#
+# The glibc Linux and macOS wheels need LLVM libraries that are built from source (bindings/python/ci/build-llvm.sh,
+# about half an hour on a four-core runner). Runs for pull requests and by hand keep the result in a cache keyed by the
+# scripts. A run for a tag does not read or write the cache, so a published wheel never contains libraries from a
+# cache: they are built from the pinned source archive in the same run.
 name: wheels
 
 on:
@@ -23,32 +29,19 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: wheels-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  sdist:
-    # The source distribution does not need LLVM (setup.py skips the LLVM lookup for sdist).
-    name: sdist
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build sdist
-        run: pipx run build --sdist --outdir dist bindings/python
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sdist
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
   wheels:
-    name: ${{ matrix.name }}
+    name: build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 240
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -57,44 +50,41 @@ jobs:
             artifact: manylinux-x86_64
             os: ubuntu-24.04
             archs: x86_64
-            build: "cp3*-manylinux_*"
+            build: "cp310-manylinux_* cp311-manylinux_* cp312-manylinux_*"
           - name: manylinux aarch64
             artifact: manylinux-aarch64
             os: ubuntu-24.04-arm
             archs: aarch64
-            build: "cp3*-manylinux_*"
+            build: "cp310-manylinux_* cp311-manylinux_* cp312-manylinux_*"
           - name: musllinux x86_64
             artifact: musllinux-x86_64
             os: ubuntu-24.04
             archs: x86_64
-            build: "cp3*-musllinux_*"
+            build: "cp310-musllinux_* cp311-musllinux_* cp312-musllinux_*"
           - name: musllinux aarch64
             artifact: musllinux-aarch64
             os: ubuntu-24.04-arm
             archs: aarch64
-            build: "cp3*-musllinux_*"
-          # arm64 uses the official LLVM archive built for macOS 11 (wheel tag macosx_11_0_arm64),
-          # so the runner version does not matter. macos-14 is not in the current runner-images
-          # list, macos-15 is.
+            build: "cp310-musllinux_* cp311-musllinux_* cp312-musllinux_*"
           - name: macOS arm64
             artifact: macos-arm64
             os: macos-15
             archs: arm64
-            build: "cp3*-macosx_*"
-          # x86_64 uses Homebrew llvm@18; pyproject.toml sets MACOSX_DEPLOYMENT_TARGET=15.0 for it.
-          # Intel runner label: macos-15-intel (macos-13 is no longer listed). NOT TESTED.
+            build: "cp310-macosx_* cp311-macosx_* cp312-macosx_*"
           - name: macOS x86_64
             artifact: macos-x86_64
             os: macos-15-intel
             archs: x86_64
-            build: "cp3*-macosx_*"
+            build: "cp310-macosx_* cp311-macosx_* cp312-macosx_*"
           - name: Windows x64
             artifact: windows-x64
             os: windows-2022
             archs: AMD64
-            build: "cp3*-win_*"
+            build: "cp310-win_* cp311-win_* cp312-win_*"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # bindings/python/nyxstone-cpp/{include,src,vendor} are symlinks to the top-level directories.
       # Windows checkouts do not reliably create them, so replace them by copies.
@@ -109,6 +99,19 @@ jobs:
           done
           ls
 
+      # The manylinux, macOS and Windows wheels link LLVM libraries built from source. musllinux uses Alpine's static
+      # LLVM package, so it has nothing to cache.
+      - name: Make the LLVM cache directory
+        if: ${{ !contains(matrix.artifact, 'musllinux') }}
+        shell: bash
+        run: mkdir -p llvm-cache
+      - name: Restore the LLVM libraries
+        if: ${{ !contains(matrix.artifact, 'musllinux') && !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] this step is skipped for tags, which are the only runs that publish
+        with:
+          path: llvm-cache
+          key: llvm-static-20.1.8-${{ matrix.artifact }}-${{ hashFiles('bindings/python/ci/build-llvm.sh', 'bindings/python/ci/install-llvm-linux.sh', 'bindings/python/ci/install-llvm-macos.sh', 'bindings/python/ci/install-llvm-windows.ps1') }}
+
       - name: Build wheels
         uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
         with:
@@ -117,6 +120,10 @@ jobs:
         env:
           CIBW_BUILD: ${{ matrix.build }}
           CIBW_ARCHS: ${{ matrix.archs }}
+          # Linux builds run in containers: mount the cache where install-llvm-linux.sh looks for it.
+          CIBW_CONTAINER_ENGINE: "docker; create_args: --volume ${{ github.workspace }}/llvm-cache:/llvm-cache"
+          # macOS builds run on the runner.
+          NYXSTONE_LLVM_CACHE: ${{ github.workspace }}/llvm-cache
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -124,23 +131,133 @@ jobs:
           path: wheelhouse/*.whl
           if-no-files-found: error
 
-  # ---------------------------------------------------------------------------------------------
-  # PUBLISHING PLACEHOLDER. Intentionally not enabled: nothing may be uploaded to PyPI from the
-  # spike. When the distribution name is registered, add a PyPI "trusted publisher" for this
-  # repository and workflow, then enable a job like the following (needs `id-token: write` and a
-  # GitHub environment named `pypi`; no API token is stored anywhere):
-  #
-  #   publish:
-  #     needs: [sdist, wheels]
-  #     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-  #     runs-on: ubuntu-24.04
-  #     environment: pypi
-  #     permissions:
-  #       id-token: write
-  #     steps:
-  #       - uses: actions/download-artifact@<pinned sha> # v8.0.2
-  #         with:
-  #           path: dist
-  #           merge-multiple: true
-  #       - uses: pypa/gh-action-pypi-publish@<pinned sha> # v1.14.3
-  # ---------------------------------------------------------------------------------------------
+  test-wheels:
+    name: test ${{ matrix.name }} on CPython ${{ matrix.python }}
+    needs: wheels
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [manylinux x86_64, manylinux aarch64, musllinux x86_64, musllinux aarch64, macOS arm64, macOS x86_64, Windows x64]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        include:
+          - name: manylinux x86_64
+            artifact: manylinux-x86_64
+            os: ubuntu-24.04
+          - name: manylinux aarch64
+            artifact: manylinux-aarch64
+            os: ubuntu-24.04-arm
+          - name: musllinux x86_64
+            artifact: musllinux-x86_64
+            os: ubuntu-24.04
+          - name: musllinux aarch64
+            artifact: musllinux-aarch64
+            os: ubuntu-24.04-arm
+          - name: macOS arm64
+            artifact: macos-arm64
+            os: macos-15
+          - name: macOS x86_64
+            artifact: macos-x86_64
+            os: macos-15-intel
+          - name: Windows x64
+            artifact: windows-x64
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-${{ matrix.artifact }}
+          path: wheelhouse
+
+      # The tests are copied out of the source tree, so that `import nyxstone` finds the installed wheel and not
+      # the package without its compiled module in bindings/python.
+      - name: Copy the tests
+        shell: bash
+        run: cp -r bindings/python/tests "$RUNNER_TEMP/tests"
+
+      - name: Test in a clean environment
+        if: "!contains(matrix.artifact, 'musllinux')"
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the wheel and run the tests
+        if: "!contains(matrix.artifact, 'musllinux')"
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then venv_python="$RUNNER_TEMP/venv/Scripts/python"; else venv_python="$RUNNER_TEMP/venv/bin/python"; fi
+          "$venv_python" -m pip install --no-index --find-links wheelhouse appthreat-nyxstone
+          "$venv_python" -m pip list
+          "$venv_python" -m pip install abi3audit
+          for wheel in wheelhouse/*abi3*.whl; do "$venv_python" -m abi3audit --strict "$wheel"; done
+          cd "$RUNNER_TEMP/tests"
+          "$venv_python" smoke.py
+          "$venv_python" test.py
+          "$venv_python" test_binding.py
+          "$venv_python" test_structured.py
+          "$venv_python" test_architectures.py
+
+      # musllinux wheels run in the Alpine image of the Python version.
+      - name: Install the wheel and run the tests (musllinux)
+        if: contains(matrix.artifact, 'musllinux')
+        shell: bash
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          docker run --rm \
+            --volume "$PWD/wheelhouse:/wheelhouse:ro" \
+            --volume "$RUNNER_TEMP/tests:/tests:ro" \
+            "python:${PYTHON_VERSION}-alpine" \
+            sh -ec '
+              python -m venv /venv
+              /venv/bin/python -m pip install --no-index --find-links /wheelhouse appthreat-nyxstone
+              /venv/bin/python -m pip install abi3audit
+              for wheel in /wheelhouse/*abi3*.whl; do /venv/bin/python -m abi3audit --strict "$wheel"; done
+              cd /tests
+              /venv/bin/python smoke.py
+              /venv/bin/python test.py
+              /venv/bin/python test_binding.py
+              /venv/bin/python test_structured.py
+              /venv/bin/python test_architectures.py
+            '
+
+  publish:
+    name: publish to PyPI
+    needs: [wheels, test-wheels]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tag names the package version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' bindings/python/pyproject.toml | head -1)"
+          module_version="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' bindings/python/nyxstone/_version.py)"
+          if [ "$TAG" != "v$version" ] || [ "$version" != "$module_version" ]; then
+            echo "tag $TAG, pyproject.toml $version, _version.py $module_version" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - name: List the files to upload
+        run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
