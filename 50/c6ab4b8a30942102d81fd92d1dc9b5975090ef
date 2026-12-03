@@ -1,0 +1,18 @@
+bindings/python/ci/build-llvm.sh
+  h_6a4cc5cdf68def 2-3,8-14,53-60,98-108,138-139,149
+bindings/python/ci/install-llvm-windows.ps1
+  h_6a4cc5cdf68def 1-3,5-10,14-20,23-29
+bindings/python/pyproject.toml
+  h_6a4cc5cdf68def 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "50c6ab4b8a30942102d81fd92d1dc9b5975090ef",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
