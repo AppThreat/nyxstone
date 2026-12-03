@@ -70,6 +70,45 @@ assert nyxstone.disassemble([0x48, 0x31, 0xc0, 0x48, 0x01, 0xd8], 0x1000, 0) == 
 assert nyxstone.disassemble([0x48, 0x31, 0xc0, 0x48, 0x01, 0xd8], 0x1000, 1) == "xor rax, rax\n"
 ```
 
+## Structured disassembly
+
+`disassemble_to_structured` returns, for each instruction, what LLVM's machine-code layer knows about it beyond the
+text. It leaves `disassemble` and `disassemble_to_instructions` as they are.
+
+```python
+from nyxstone import Nyxstone
+
+nyx = Nyxstone("aarch64-linux-gnu")
+insn = nyx.disassemble_to_structured([0xfd, 0x7b, 0xbe, 0xa9], 0x108a8)[0]  # stp x29, x30, [sp, #-32]!
+insn.opcode_name                                  # 'STPXpre'
+insn.kind.name                                    # 'Other' (also Call, IndirectCall, Return, Branch, ConditionalBranch, IndirectBranch, Trap)
+[r.reg.asm_name for r in insn.regs_read]          # ['x29', 'x30', 'sp']
+[r.reg.asm_name for r in insn.regs_written]       # ['sp']
+mem = insn.memory[0]
+(mem.direction.name, mem.base.asm_name, mem.displacement, mem.width_bytes, mem.writeback.name)
+# ('Write', 'sp', -32, 16, 'PreIndex')
+```
+
+Each result carries:
+
+- the opcode name, the control-flow flags (`is_call`, `is_return`, `is_branch`, `is_conditional_branch`,
+  `is_indirect_branch`, `is_barrier`, `is_trap`, `is_syscall`, `may_load`, `may_store`, `has_delay_slot`,
+  `is_predicable`) and the direct branch target where there is one;
+- the operands in LLVM's order, each with its kind (register, immediate, PC-relative), whether it is a definition or a
+  use, and its role in a memory access (`base`, `index`, `scale`, `displacement`, `segment`, `register_list`, ...);
+- the registers read and written, explicit ones first and then LLVM's implicit ones, each with the architectural
+  register that holds it (`eax` and `al` give `RAX`, `w0` gives `X0`) and its width;
+- the memory accesses, each split into base, index, scale, displacement, segment, direction, writeback and width in
+  bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand` or `list`);
+- for 32-bit ARM the condition code and the position in a Thumb IT block, and for MIPS whether the instruction sits in
+  a delay slot;
+- `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so
+  that a consumer can tell the two apart.
+
+`memory_incomplete` is set when an opcode loads or stores and this library does not decompose its address. The
+zero register (`xzr`, MIPS `$zero`, RISC-V `x0`) and x86's `eiz` never appear in the register lists. `structured_to_dict`
+turns a result into plain data.
+
 ## Building
 
 To build without installing:
