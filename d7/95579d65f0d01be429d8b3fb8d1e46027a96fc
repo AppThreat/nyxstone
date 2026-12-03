@@ -1,0 +1,20 @@
+src/StructuredARM.cpp
+  h_6a4cc5cdf68def 300-301
+src/StructuredInstruction.cpp
+  h_6a4cc5cdf68def 154-156,160-161
+src/StructuredMips.cpp
+  h_6a4cc5cdf68def 154-185
+src/StructuredPPC.cpp
+  h_6a4cc5cdf68def 125-126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d795579d65f0d01be429d8b3fb8d1e46027a96fc",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
