@@ -3,5 +3,68 @@ requires = ["setuptools>=42", "wheel", "pybind11>=2.6.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nyxstone"
+name = "appthreat-nyxstone"
 version = "0.1.9"
+description = "Python bindings for the nyxstone library, with structured disassembly."
+readme = "README.md"
+requires-python = ">=3.10"
+
+# ---------------------------------------------------------------------------------------------
+# Wheels with LLVM linked statically. DRAFT: see .github/workflows/wheels.yml.
+#
+# Run from the repository root, not from this directory: the extension sources are symlinks to
+# ../../src, and cibuildwheel copies the current directory into the Linux containers.
+#
+#   cibuildwheel --platform linux bindings/python
+#
+# Build-time switches that setup.py reads (all optional):
+#   NYXSTONE_LLVM_PREFIX          LLVM install directory (llvm-config under bin/, or include/ and lib/)
+#   NYXSTONE_STATIC_SYSTEM_LIBS   1: link libz/libzstd from their .a files when they are installed
+#   NYXSTONE_STATIC_LIBCXX        1: link libstdc++ and libgcc statically (Linux)
+# ---------------------------------------------------------------------------------------------
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
+skip = "*-win32 *-manylinux_i686 *-musllinux_i686"
+build-verbosity = 1
+test-command = "python {package}/tests/smoke.py && python {package}/tests/test.py"
+
+# ----- Linux: manylinux_2_28 with the official LLVM 18.1.8 static libraries ------------------
+[tool.cibuildwheel.linux]
+before-all = "sh {package}/ci/install-llvm-linux.sh"
+environment = { NYXSTONE_LLVM_PREFIX = "/opt/llvm" }
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+musllinux-x86_64-image = "musllinux_1_2"
+musllinux-aarch64-image = "musllinux_1_2"
+# default: auditwheel repair -w {dest_dir} {wheel}. It must end with a manylinux_2_28 tag; it
+# bundles libtinfo (the only non-whitelisted library left).
+
+# ----- Linux: musllinux_1_2 with the llvm18-static package of Alpine -------------------------
+[[tool.cibuildwheel.overrides]]
+select = "*-musllinux*"
+before-all = "sh {package}/ci/install-llvm-musllinux.sh"
+environment = { NYXSTONE_LLVM_PREFIX = "/usr/lib/llvm18", NYXSTONE_STATIC_SYSTEM_LIBS = "1", NYXSTONE_STATIC_LIBCXX = "1" }
+
+# ----- macOS ------------------------------------------------------------------------------------
+# arm64: official LLVM 18.1.8 archive built for macOS 11 (wheel tag macosx_11_0_arm64).
+# x86_64: Homebrew llvm@18 (no official archive); see the override below.
+[tool.cibuildwheel.macos]
+before-all = "sh {package}/ci/install-llvm-macos.sh"
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", NYXSTONE_LLVM_PREFIX = "$HOME/llvm18", NYXSTONE_STATIC_SYSTEM_LIBS = "1" }
+# default: delocate-wheel. It fails the build when the module links a non-system dylib or when the
+# module targets a newer macOS than the wheel tag.
+
+# Homebrew's bottle decides the minimum version: the macos-15-intel runner gets minos 15.0.
+# NOT VERIFIED: no Intel machine was available for the spike.
+[[tool.cibuildwheel.overrides]]
+select = "*-macosx_x86_64"
+environment = { MACOSX_DEPLOYMENT_TARGET = "15.0", NYXSTONE_LLVM_PREFIX = "/usr/local/opt/llvm@18", NYXSTONE_STATIC_SYSTEM_LIBS = "1" }
+
+# ----- Windows: official LLVM 18.1.8 release archive (MSVC, /MD) -------------------------------
+[tool.cibuildwheel.windows]
+before-all = "powershell -ExecutionPolicy Bypass -File {package}/ci/install-llvm-windows.ps1"
+# Forward slashes: cibuildwheel parses the value like a shell and drops backslashes ("C:\\llvm"
+# arrives as "C:llvm", a drive-relative path).
+environment = { NYXSTONE_LLVM_PREFIX = "C:/llvm" }
+# static link, nothing to bundle
+repair-wheel-command = ""
