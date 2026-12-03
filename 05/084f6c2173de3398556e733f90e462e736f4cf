@@ -1,0 +1,29 @@
+bindings/python/nyxstone/__init__.py
+  s_976dd0dda939cf::t_063e40d300ba68 23-123,297-331
+bindings/python/nyxstone-cpp/pynyxstone.cpp
+  s_aed2f0bc5388a9::t_28454dcadc80f2 84-95,141-249,262-265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "05084f6c2173de3398556e733f90e462e736f4cf",
+  "prompts": {},
+  "sessions": {
+    "s_976dd0dda939cf": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_1bbb1ced-c350-42f8-b6a3-bea8e83ad1ea",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_aed2f0bc5388a9": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_a10f7f18-7410-441a-a3d2-4d2dd3e68a60",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
