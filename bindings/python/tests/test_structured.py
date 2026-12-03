@@ -154,6 +154,15 @@ def test_x86_trap_and_syscall():
     assert syscall.is_syscall and not syscall.is_trap
 
 
+def test_x86_32_eiz_is_no_index_register():
+    # gcc/linux-i686-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x1133: lea esi, cs:[esi + eiz] (padding)
+    (insn,) = decode("i686-linux-gnu", "", 0x1133, "2e8d742600")
+    mem = access(insn)
+    assert mem.base.asm_name == "esi" and not mem.index
+    assert mem.segment.asm_name == "cs"
+    assert regs(insn.regs_read) == {"esi", "cs"}
+
+
 def test_x86_32_stack_and_frame_loads():
     # zig/linux-i386-gnu/plain-O2/binary__bin01_libc_call_sizes.so: push ebp, mov eax, [ebp + 8], call, ret
     (push,) = decode("i686-linux-gnu", "", 0x1BD0, "55")

@@ -99,7 +99,9 @@ const RegisterRef& RegisterTable::get(unsigned id)
     const llvm::StringRef llvm_name = ref.name;
     ref.is_zero = (m_triple.isAArch64() && (llvm_name == "XZR" || llvm_name == "WZR"))
         || (m_triple.isMIPS() && (llvm_name == "ZERO" || llvm_name == "ZERO_64"))
-        || (m_triple.isRISCV() && llvm_name == "X0");
+        || (m_triple.isRISCV() && llvm_name == "X0")
+        // x86 `eiz` and `riz` are the "no index register" placeholders that the disassembler shows in `lea esi, [esi + eiz]`.
+        || (m_triple.isX86() && (llvm_name == "EIZ" || llvm_name == "RIZ"));
     ref.width_bits = width_bits(id);
     return m_cache.emplace(id, std::move(ref)).first->second;
 }

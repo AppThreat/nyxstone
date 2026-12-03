@@ -195,6 +195,10 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             access.base = ctx.regs.get(ctx.reg_id(index));
             access.scale = ctx.imm(index + 1);
             access.index = ctx.regs.get(ctx.reg_id(index + 2));
+            if (access.index.is_zero) {
+                // `eiz` and `riz` stand for an absent index register.
+                access.index = RegisterRef {};
+            }
             access.displacement = ctx.imm(index + 3);
             access.segment = ctx.regs.get(ctx.reg_id(index + 4));
             access.first_operand = static_cast<int32_t>(index);
