@@ -3,6 +3,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <llvm/ADT/APInt.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/Support/raw_ostream.h>
 #pragma GCC diagnostic pop
@@ -50,14 +51,17 @@ namespace {
 
 // Register tuples (`X0_X1`, `R0_R1`, `D0_D1`, `LR_XZR`, `X10_PD`, PPC register pairs) are super-registers in LLVM's
 // tables but not registers that code names, so the family search skips them. A tuple's name joins the names of two
-// registers with an underscore.
+// registers with underscores.
 bool RegisterTable::is_tuple(unsigned id)
 {
     const llvm::StringRef name = m_register_info.getName(id);
-    const size_t underscore = name.find('_');
-    if (underscore != llvm::StringRef::npos) {
-        const llvm::StringRef tail = name.substr(underscore + 1);
-        if (tail == "PD" || (find(name.substr(0, underscore)) != 0 && find(tail) != 0)) {
+    if (name.find('_') != llvm::StringRef::npos) {
+        llvm::SmallVector<llvm::StringRef, 8> parts;
+        name.split(parts, '_');
+        const bool all_registers = std::all_of(parts.begin(), parts.end(), [&](llvm::StringRef part) {
+            return part == "PD" || find(part) != 0;
+        });
+        if (all_registers) {
             return true;
         }
     }
