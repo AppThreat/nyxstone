@@ -297,7 +297,8 @@ void decode_arm_memory(Context& ctx, StructuredInstruction& out, llvm::StringRef
     if (decode_block_transfer(ctx, out, bare)) {
         return;
     }
-    if (is_ordering_only(ctx)) {
+    // Coprocessor register moves carry the load and store flags and touch no address.
+    if (is_ordering_only(ctx) || bare.starts_with("MCR") || bare.starts_with("MRC")) {
         out.memory_incomplete = false;
         return;
     }

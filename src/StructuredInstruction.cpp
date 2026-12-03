@@ -151,28 +151,14 @@ unsigned RegisterTable::family_root(unsigned id)
 
 uint32_t RegisterTable::width_bits(unsigned id)
 {
-    // A register's width is the size of the register classes that hold it. A sub-register sits in classes of its own
-    // size, so the smallest one is right. A top-level register can also sit in a class that is sized by what part of
-    // it is usable (x86's `LOW32_ADDR_ACCESS` holds 64-bit registers and has size 32), so for those the largest wins.
-    bool has_real_super = false;
-    for (const llvm::MCRegister super : m_register_info.superregs(id)) {
-        if (!is_tuple(super)) {
-            has_real_super = true;
-            break;
-        }
-    }
+    // A register's width is the size of the largest register class that holds it. A class never gives a register more
+    // bits than it has, but some classes are sized by what part of the register they use: x86's `LOW32_ADDR_ACCESS`
+    // holds 64-bit registers and has size 32, and ARM's `FPWithVPR` holds `D16` with size 32.
     uint32_t chosen = 0;
     for (unsigned index = 0; index < m_register_info.getNumRegClasses(); ++index) {
         const llvm::MCRegisterClass& register_class = m_register_info.getRegClass(index);
-        if (!register_class.contains(id)) {
-            continue;
-        }
-        const uint32_t size = register_class.getSizeInBits();
-        if (size == 0) {
-            continue;
-        }
-        if (chosen == 0 || (has_real_super ? size < chosen : size > chosen)) {
-            chosen = size;
+        if (register_class.contains(id)) {
+            chosen = std::max<uint32_t>(chosen, register_class.getSizeInBits());
         }
     }
     if (chosen == 0 && m_triple.isRISCV() && m_register_info.getName(id)[0] == 'X') {

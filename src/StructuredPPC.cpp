@@ -122,7 +122,8 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
         }
         return ctx.regs.get(reg);
     };
-    if (length == 0 && is_ordering_only(ctx)) {
+    // MFSPR and MTSPR carry the load flag in LLVM's tables and touch no address.
+    if (length == 0 && (is_ordering_only(ctx) || name_in(ctx.name, { "MFSPR", "MTSPR", "MFSPR8", "MTSPR8" }))) {
         out.memory_incomplete = false;
         return;
     }

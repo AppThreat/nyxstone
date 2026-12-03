@@ -151,8 +151,38 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         access.direction = direction_from_flags(ctx.desc);
     }
 
-    // The memory-typed operands: `[base, offset]` or `[base, index]`, preceded by the registers that a load- or
-    // store-multiple moves.
+    const unsigned operand_total = ctx.inst.getNumOperands();
+    if (ctx.name.find("WM") != llvm::StringRef::npos && operand_total >= 3 && ctx.is_reg(operand_total - 2)
+        && ctx.is_imm(operand_total - 1)) {
+        // microMIPS LWM and SWM: the registers to move first, then the base and the offset, and none of it is typed.
+        const unsigned base = operand_total - 2;
+        const uint32_t registers = base - ctx.desc.getNumDefs();
+        access.base = ctx.regs.get(ctx.reg_id(base));
+        access.displacement = ctx.imm(base + 1);
+        access.width_bytes = registers * 4;
+        access.width_source = "list";
+        access.first_operand = static_cast<int32_t>(base);
+        access.operand_count = 2;
+        access.decomposed = true;
+        set_operand_role(out, base, "base", 0);
+        set_operand_role(out, base + 1, "displacement", 0);
+        out.memory.push_back(std::move(access));
+        return;
+    }
+    if (ctx.name.ends_with("XC1") && operand_total == 3 && ctx.is_reg(1) && ctx.is_reg(2)) {
+        // Indexed floating-point loads and stores: the data register, the base and the index, none of them typed.
+        access.base = ctx.regs.get(ctx.reg_id(1));
+        access.index = ctx.regs.get(ctx.reg_id(2));
+        access.first_operand = 1;
+        access.operand_count = 2;
+        access.decomposed = stem != nullptr;
+        set_operand_role(out, 1, "base", 0);
+        set_operand_role(out, 2, "index", 0);
+        out.memory.push_back(std::move(access));
+        return;
+    }
+
+    // The memory-typed operands: `[base, offset]` or `[base, index]`.
     const unsigned fixed = static_cast<unsigned>(ctx.desc.operands().size());
     int last = -1;
     unsigned memory_operands = 0;
@@ -190,12 +220,6 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
     } else if (memory_operands == 0 && is_ordering_only(ctx)) {
         out.memory_incomplete = false;
         return;
-    }
-    if (access.decomposed && ctx.name.find("WM") != llvm::StringRef::npos) {
-        // LWM and SWM move the registers listed before the address.
-        const uint32_t registers = static_cast<uint32_t>(access.first_operand) - ctx.desc.getNumDefs();
-        access.width_bytes = registers * 4;
-        access.width_source = "list";
     }
     out.memory.push_back(std::move(access));
 }
