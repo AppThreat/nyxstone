@@ -1,13 +1,39 @@
 [build-system]
-requires = ["setuptools>=42", "wheel", "pybind11>=2.6.1"]
+requires = ["setuptools>=77", "wheel", "nanobind>=3.1,<4"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "appthreat-nyxstone"
-version = "0.1.9"
-description = "Python bindings for the nyxstone library, with structured disassembly."
+version = "0.2.0"
+description = "Python bindings for the nyxstone assembler and disassembler, with structured disassembly. A fork by AppThreat."
 readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "AppThreat", email = "cloud@appthreat.com" },
+    { name = "emproof B.V.", email = "oss@emproof.com" },
+]
+keywords = ["assembler", "disassembler", "llvm", "nyxstone", "binary-analysis"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Assemblers",
+    "Topic :: Software Development :: Disassemblers",
+]
+
+[project.urls]
+Homepage = "https://github.com/AppThreat/nyxstone"
+Repository = "https://github.com/AppThreat/nyxstone"
+Issues = "https://github.com/AppThreat/nyxstone/issues"
+Upstream = "https://github.com/emproof-com/nyxstone"
 
 # ---------------------------------------------------------------------------------------------
 # Wheels with LLVM linked statically. DRAFT: see .github/workflows/wheels.yml.

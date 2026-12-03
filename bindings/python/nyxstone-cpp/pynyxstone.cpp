@@ -1,5 +1,11 @@
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/unique_ptr.h>
+#include <nanobind/stl/unordered_map.h>
+#include <nanobind/stl/variant.h>
+#include <nanobind/stl/vector.h>
+
+#include <llvm/Config/llvm-config.h>
 
 #include <iomanip>
 #include <sstream>
@@ -8,9 +14,88 @@
 
 #include "nyxstone.h"
 
-namespace py = pybind11;
+namespace nb = nanobind;
+using namespace nb::literals;
 
 using namespace nyxstone;
+
+// Argument types that keep the conversions of the pybind11 binding this module replaces.
+//
+// `Text` is a string argument. nanobind takes `str` only, but callers have passed `bytes` (read as UTF-8) too.
+// `ByteInput` is a list of byte values. nanobind's vector caster takes lists and tuples only, but callers have
+// passed any iterable of integers except `str` and `bytes` (a generator, a `bytearray`, a `memoryview`).
+struct Text {
+    std::string value;
+};
+
+struct ByteInput {
+    std::vector<uint8_t> value;
+};
+
+NAMESPACE_BEGIN(NB_NAMESPACE)
+NAMESPACE_BEGIN(detail)
+
+template <> struct type_caster<Text> {
+    NB_TYPE_CASTER(Text, const_name("str | bytes"))
+
+    bool from_python(handle src, uint8_t flags, cleanup_list* cleanup) noexcept
+    {
+        if (PyBytes_Check(src.ptr())) {
+            char* data = nullptr;
+            Py_ssize_t size = 0;
+            if (PyBytes_AsStringAndSize(src.ptr(), &data, &size) != 0) {
+                PyErr_Clear();
+                return false;
+            }
+            value.value.assign(data, static_cast<size_t>(size));
+            return true;
+        }
+        make_caster<std::string> inner;
+        if (!inner.from_python(src, flags, cleanup)) {
+            return false;
+        }
+        value.value = std::move(inner.value);
+        return true;
+    }
+};
+
+template <> struct type_caster<ByteInput> {
+    NB_TYPE_CASTER(ByteInput, const_name("collections.abc.Iterable[int]"))
+
+    bool from_python(handle src, uint8_t flags, cleanup_list* cleanup) noexcept
+    {
+        if (PyUnicode_Check(src.ptr()) || PyBytes_Check(src.ptr())) {
+            return false;
+        }
+        PyObject* iterator = PyObject_GetIter(src.ptr());
+        if (!iterator) {
+            PyErr_Clear();
+            return false;
+        }
+        value.value.clear();
+        bool ok = true;
+        while (PyObject* item = PyIter_Next(iterator)) {
+            make_caster<uint8_t> element;
+            ok = element.from_python(item, flags, cleanup);
+            if (ok) {
+                value.value.push_back(element.value);
+            }
+            Py_DECREF(item);
+            if (!ok) {
+                break;
+            }
+        }
+        if (PyErr_Occurred()) {
+            PyErr_Clear();
+            ok = false;
+        }
+        Py_DECREF(iterator);
+        return ok;
+    }
+};
+
+NAMESPACE_END(detail)
+NAMESPACE_END(NB_NAMESPACE)
 
 class NyxstoneError {
 public:
@@ -30,11 +115,11 @@ std::vector<Nyxstone::LabelDefinition> convert_labels(std::unordered_map<std::st
 }
 
 std::variant<std::vector<uint8_t>, NyxstoneError> assemble(
-    Nyxstone& nyxstone, std::string assembly, uint64_t address, std::unordered_map<std::string, uint64_t> labels)
+    Nyxstone& nyxstone, Text assembly, uint64_t address, std::unordered_map<std::string, uint64_t> labels)
 {
     auto vlabels = convert_labels(std::move(labels));
 
-    auto res = nyxstone.assemble(assembly, address, vlabels);
+    auto res = nyxstone.assemble(assembly.value, address, vlabels);
 
     if (!res) {
         return NyxstoneError { std::move(res.error()) };
@@ -44,11 +129,11 @@ std::variant<std::vector<uint8_t>, NyxstoneError> assemble(
 }
 
 std::variant<std::vector<Nyxstone::Instruction>, NyxstoneError> assemble_to_instructions(
-    Nyxstone& nyxstone, std::string assembly, uint64_t address, std::unordered_map<std::string, uint64_t> labels)
+    Nyxstone& nyxstone, Text assembly, uint64_t address, std::unordered_map<std::string, uint64_t> labels)
 {
     auto vlabels = convert_labels(std::move(labels));
 
-    auto res = nyxstone.assemble_to_instructions(assembly, address, vlabels);
+    auto res = nyxstone.assemble_to_instructions(assembly.value, address, vlabels);
 
     if (!res) {
         return NyxstoneError { std::move(res.error()) };
@@ -58,9 +143,9 @@ std::variant<std::vector<Nyxstone::Instruction>, NyxstoneError> assemble_to_inst
 }
 
 std::variant<std::string, NyxstoneError> disassemble(
-    Nyxstone& nyxstone, std::vector<uint8_t> bytes, uint64_t address, uint64_t count)
+    Nyxstone& nyxstone, ByteInput bytes, uint64_t address, uint64_t count)
 {
-    auto res = nyxstone.disassemble(bytes, address, count);
+    auto res = nyxstone.disassemble(bytes.value, address, count);
 
     if (!res) {
         return NyxstoneError { std::move(res.error()) };
@@ -70,9 +155,9 @@ std::variant<std::string, NyxstoneError> disassemble(
 }
 
 std::variant<std::vector<Nyxstone::Instruction>, NyxstoneError> disassemble_to_instructions(
-    Nyxstone& nyxstone, std::vector<uint8_t> bytes, uint64_t address, uint64_t count)
+    Nyxstone& nyxstone, ByteInput bytes, uint64_t address, uint64_t count)
 {
-    auto res = nyxstone.disassemble_to_instructions(bytes, address, count);
+    auto res = nyxstone.disassemble_to_instructions(bytes.value, address, count);
 
     if (!res) {
         return NyxstoneError { std::move(res.error()) };
@@ -82,9 +167,9 @@ std::variant<std::vector<Nyxstone::Instruction>, NyxstoneError> disassemble_to_i
 }
 
 std::variant<std::vector<StructuredInstruction>, NyxstoneError> disassemble_to_structured(
-    Nyxstone& nyxstone, std::vector<uint8_t> bytes, uint64_t address, uint64_t count)
+    Nyxstone& nyxstone, ByteInput bytes, uint64_t address, uint64_t count)
 {
-    auto res = nyxstone.disassemble_to_structured(bytes, address, count);
+    auto res = nyxstone.disassemble_to_structured(bytes.value, address, count);
 
     if (!res) {
         return NyxstoneError { std::move(res.error()) };
@@ -94,12 +179,12 @@ std::variant<std::vector<StructuredInstruction>, NyxstoneError> disassemble_to_s
 }
 
 std::variant<std::unique_ptr<Nyxstone>, NyxstoneError> create_nyxstone(
-    std::string&& triple, std::string&& cpu, std::string&& features, NyxstoneBuilder::IntegerBase immediate_style)
+    Text triple, Text cpu, Text features, NyxstoneBuilder::IntegerBase immediate_style)
 {
 
-    auto res = NyxstoneBuilder(std::move(triple))
-                   .with_cpu(std::move(cpu))
-                   .with_features(std::move(features))
+    auto res = NyxstoneBuilder(std::move(triple.value))
+                   .with_cpu(std::move(cpu.value))
+                   .with_features(std::move(features.value))
                    .with_immediate_style(immediate_style)
                    .build();
 
@@ -110,16 +195,32 @@ std::variant<std::unique_ptr<Nyxstone>, NyxstoneError> create_nyxstone(
     return std::move(res.value());
 }
 
-PYBIND11_MODULE(nyxstone_cpp, m)
+// Enumerations that convert to int, as the pybind11 enumerations did. A nanobind enumeration is a plain
+// `enum.Enum`, which has no `int()`. The enumerations stay unordered and compare equal only to their own members.
+template <typename E> nb::enum_<E> int_enum(nb::handle scope, const char* name)
 {
-    m.doc() = "pybind11 plugin for nyxstone";
+    nb::enum_<E> result(scope, name);
+    result.def("__int__", [](E value) { return static_cast<int64_t>(value); });
+    result.def("__index__", [](E value) { return static_cast<int64_t>(value); });
+    return result;
+}
 
-    py::class_<Nyxstone::Instruction>(m, "Instruction")
-        .def(py::init<uint64_t, std::string, std::vector<uint8_t>>(), py::arg("address"), py::arg("assembly"),
-            py::arg("bytes"))
-        .def_readwrite("address", &Nyxstone::Instruction::address, "The address of the instruction")
-        .def_readwrite("bytes", &Nyxstone::Instruction::bytes, "The assembled bytes of the instruction")
-        .def_readwrite("assembly", &Nyxstone::Instruction::assembly, "The assembly of the instruction")
+NB_MODULE(nyxstone_cpp, m)
+{
+    m.doc() = "nanobind plugin for nyxstone";
+    m.attr("llvm_version") = LLVM_VERSION_STRING;
+
+    nb::class_<Nyxstone::Instruction> instruction(m, "Instruction");
+    instruction
+        .def(
+            "__init__",
+            [](Nyxstone::Instruction* self, uint64_t address, Text assembly, ByteInput bytes) {
+                new (self) Nyxstone::Instruction { address, std::move(assembly.value), std::move(bytes.value) };
+            },
+            "address"_a, "assembly"_a, "bytes"_a)
+        .def_rw("address", &Nyxstone::Instruction::address, "The address of the instruction")
+        .def_rw("bytes", &Nyxstone::Instruction::bytes, "The assembled bytes of the instruction")
+        .def_rw("assembly", &Nyxstone::Instruction::assembly, "The assembly of the instruction")
         .def("__eq__",
             [](const Nyxstone::Instruction& self, const Nyxstone::Instruction& other) { return self == other; })
         .def("__repr__", [](const Nyxstone::Instruction& i) {
@@ -132,29 +233,31 @@ PYBIND11_MODULE(nyxstone_cpp, m)
             out << "]>";
             return out.str();
         });
+    // A class that defines __eq__ and no __hash__ is unhashable in Python. nanobind leaves the default hash.
+    instruction.attr("__hash__") = nb::none();
 
-    py::enum_<NyxstoneBuilder::IntegerBase>(m, "IntegerBase")
+    int_enum<NyxstoneBuilder::IntegerBase>(m, "IntegerBase")
         .value("Dec", NyxstoneBuilder::IntegerBase::Dec, "Decimal printing")
         .value("HexPrefix", NyxstoneBuilder::IntegerBase::HexPrefix, "Hex, prefixed with '0x'")
         .value("HexSuffix", NyxstoneBuilder::IntegerBase::HexSuffix, "Hex, suffixed with 'h'");
 
-    py::enum_<OperandKind>(m, "OperandKind")
+    int_enum<OperandKind>(m, "OperandKind")
         .value("None_", OperandKind::None)
         .value("Register", OperandKind::Register)
         .value("Immediate", OperandKind::Immediate)
         .value("PcRelative", OperandKind::PcRelative)
         .value("Expression", OperandKind::Expression)
         .value("Other", OperandKind::Other);
-    py::enum_<AccessDirection>(m, "AccessDirection")
+    int_enum<AccessDirection>(m, "AccessDirection")
         .value("None_", AccessDirection::None)
         .value("Read", AccessDirection::Read)
         .value("Write", AccessDirection::Write)
         .value("ReadWrite", AccessDirection::ReadWrite);
-    py::enum_<Writeback>(m, "Writeback")
+    int_enum<Writeback>(m, "Writeback")
         .value("None_", Writeback::None)
         .value("PreIndex", Writeback::PreIndex)
         .value("PostIndex", Writeback::PostIndex);
-    py::enum_<InstructionKind>(m, "InstructionKind")
+    int_enum<InstructionKind>(m, "InstructionKind")
         .value("Other", InstructionKind::Other)
         .value("Call", InstructionKind::Call)
         .value("IndirectCall", InstructionKind::IndirectCall)
@@ -164,108 +267,107 @@ PYBIND11_MODULE(nyxstone_cpp, m)
         .value("IndirectBranch", InstructionKind::IndirectBranch)
         .value("Trap", InstructionKind::Trap);
 
-    py::class_<RegisterRef>(m, "RegisterRef")
-        .def_readonly("id", &RegisterRef::id)
-        .def_readonly("name", &RegisterRef::name)
-        .def_readonly("asm_name", &RegisterRef::asm_name)
-        .def_readonly("family", &RegisterRef::family)
-        .def_readonly("width_bits", &RegisterRef::width_bits)
-        .def_readonly("is_zero", &RegisterRef::is_zero)
+    nb::class_<RegisterRef> register_ref(m, "RegisterRef");
+    register_ref.def_ro("id", &RegisterRef::id)
+        .def_ro("name", &RegisterRef::name)
+        .def_ro("asm_name", &RegisterRef::asm_name)
+        .def_ro("family", &RegisterRef::family)
+        .def_ro("width_bits", &RegisterRef::width_bits)
+        .def_ro("is_zero", &RegisterRef::is_zero)
         .def("__bool__", &RegisterRef::valid)
         .def("__eq__", [](const RegisterRef& a, const RegisterRef& b) { return a == b; })
         .def("__repr__",
             [](const RegisterRef& r) { return r.valid() ? "<Register " + r.asm_name + ">" : "<Register none>"; });
+    register_ref.attr("__hash__") = nb::none();
 
-    py::class_<StructuredOperand>(m, "StructuredOperand")
-        .def_readonly("kind", &StructuredOperand::kind)
-        .def_readonly("is_def", &StructuredOperand::is_def)
-        .def_readonly("is_use", &StructuredOperand::is_use)
-        .def_readonly("reg", &StructuredOperand::reg)
-        .def_readonly("imm", &StructuredOperand::imm)
-        .def_readonly("has_target", &StructuredOperand::has_target)
-        .def_readonly("target", &StructuredOperand::target)
-        .def_readonly("llvm_operand_type", &StructuredOperand::llvm_operand_type)
-        .def_readonly("role", &StructuredOperand::role)
-        .def_readonly("memory_index", &StructuredOperand::memory_index);
+    nb::class_<StructuredOperand>(m, "StructuredOperand")
+        .def_ro("kind", &StructuredOperand::kind)
+        .def_ro("is_def", &StructuredOperand::is_def)
+        .def_ro("is_use", &StructuredOperand::is_use)
+        .def_ro("reg", &StructuredOperand::reg)
+        .def_ro("imm", &StructuredOperand::imm)
+        .def_ro("has_target", &StructuredOperand::has_target)
+        .def_ro("target", &StructuredOperand::target)
+        .def_ro("llvm_operand_type", &StructuredOperand::llvm_operand_type)
+        .def_ro("role", &StructuredOperand::role)
+        .def_ro("memory_index", &StructuredOperand::memory_index);
 
-    py::class_<RegisterAccess>(m, "RegisterAccess")
-        .def_readonly("reg", &RegisterAccess::reg)
-        .def_readonly("implicit", &RegisterAccess::implicit)
-        .def_readonly("clears_upper", &RegisterAccess::clears_upper);
+    nb::class_<RegisterAccess>(m, "RegisterAccess")
+        .def_ro("reg", &RegisterAccess::reg)
+        .def_ro("implicit", &RegisterAccess::implicit)
+        .def_ro("clears_upper", &RegisterAccess::clears_upper);
 
-    py::class_<MemoryAccess>(m, "MemoryAccess")
-        .def_readonly("direction", &MemoryAccess::direction)
-        .def_readonly("base", &MemoryAccess::base)
-        .def_readonly("index", &MemoryAccess::index)
-        .def_readonly("segment", &MemoryAccess::segment)
-        .def_readonly("scale", &MemoryAccess::scale)
-        .def_readonly("displacement", &MemoryAccess::displacement)
-        .def_readonly("index_extend", &MemoryAccess::index_extend)
-        .def_readonly("index_shift", &MemoryAccess::index_shift)
-        .def_readonly("writeback", &MemoryAccess::writeback)
-        .def_readonly("width_bytes", &MemoryAccess::width_bytes)
-        .def_readonly("width_source", &MemoryAccess::width_source)
-        .def_readonly("pc_relative", &MemoryAccess::pc_relative)
-        .def_readonly("has_address", &MemoryAccess::has_address)
-        .def_readonly("address", &MemoryAccess::address)
-        .def_readonly("implicit", &MemoryAccess::implicit)
-        .def_readonly("first_operand", &MemoryAccess::first_operand)
-        .def_readonly("operand_count", &MemoryAccess::operand_count)
-        .def_readonly("decomposed", &MemoryAccess::decomposed);
+    nb::class_<MemoryAccess>(m, "MemoryAccess")
+        .def_ro("direction", &MemoryAccess::direction)
+        .def_ro("base", &MemoryAccess::base)
+        .def_ro("index", &MemoryAccess::index)
+        .def_ro("segment", &MemoryAccess::segment)
+        .def_ro("scale", &MemoryAccess::scale)
+        .def_ro("displacement", &MemoryAccess::displacement)
+        .def_ro("index_extend", &MemoryAccess::index_extend)
+        .def_ro("index_shift", &MemoryAccess::index_shift)
+        .def_ro("writeback", &MemoryAccess::writeback)
+        .def_ro("width_bytes", &MemoryAccess::width_bytes)
+        .def_ro("width_source", &MemoryAccess::width_source)
+        .def_ro("pc_relative", &MemoryAccess::pc_relative)
+        .def_ro("has_address", &MemoryAccess::has_address)
+        .def_ro("address", &MemoryAccess::address)
+        .def_ro("implicit", &MemoryAccess::implicit)
+        .def_ro("first_operand", &MemoryAccess::first_operand)
+        .def_ro("operand_count", &MemoryAccess::operand_count)
+        .def_ro("decomposed", &MemoryAccess::decomposed);
 
-    py::class_<StructuredInstruction>(m, "StructuredInstruction")
-        .def_readonly("address", &StructuredInstruction::address)
-        .def_readonly("size", &StructuredInstruction::size)
-        .def_readonly("bytes", &StructuredInstruction::bytes)
-        .def_readonly("assembly", &StructuredInstruction::assembly)
-        .def_readonly("opcode_name", &StructuredInstruction::opcode_name)
-        .def_readonly("opcode", &StructuredInstruction::opcode)
-        .def_readonly("kind", &StructuredInstruction::kind)
-        .def_readonly("is_call", &StructuredInstruction::is_call)
-        .def_readonly("is_return", &StructuredInstruction::is_return)
-        .def_readonly("is_branch", &StructuredInstruction::is_branch)
-        .def_readonly("is_conditional_branch", &StructuredInstruction::is_conditional_branch)
-        .def_readonly("is_indirect_branch", &StructuredInstruction::is_indirect_branch)
-        .def_readonly("is_barrier", &StructuredInstruction::is_barrier)
-        .def_readonly("is_trap", &StructuredInstruction::is_trap)
-        .def_readonly("is_syscall", &StructuredInstruction::is_syscall)
-        .def_readonly("may_load", &StructuredInstruction::may_load)
-        .def_readonly("may_store", &StructuredInstruction::may_store)
-        .def_readonly("has_delay_slot", &StructuredInstruction::has_delay_slot)
-        .def_readonly("is_predicable", &StructuredInstruction::is_predicable)
-        .def_readonly("has_branch_target", &StructuredInstruction::has_branch_target)
-        .def_readonly("branch_target", &StructuredInstruction::branch_target)
-        .def_readonly("operands", &StructuredInstruction::operands)
-        .def_readonly("regs_read", &StructuredInstruction::regs_read)
-        .def_readonly("regs_written", &StructuredInstruction::regs_written)
-        .def_readonly("memory", &StructuredInstruction::memory)
-        .def_readonly("memory_incomplete", &StructuredInstruction::memory_incomplete)
-        .def_readonly("has_condition", &StructuredInstruction::has_condition)
-        .def_readonly("condition", &StructuredInstruction::condition)
-        .def_readonly("is_it", &StructuredInstruction::is_it)
-        .def_readonly("it_position", &StructuredInstruction::it_position)
-        .def_readonly("it_length", &StructuredInstruction::it_length)
-        .def_readonly("in_delay_slot", &StructuredInstruction::in_delay_slot)
-        .def_readonly("target_code", &StructuredInstruction::target_code);
+    nb::class_<StructuredInstruction>(m, "StructuredInstruction")
+        .def_ro("address", &StructuredInstruction::address)
+        .def_ro("size", &StructuredInstruction::size)
+        .def_ro("bytes", &StructuredInstruction::bytes)
+        .def_ro("assembly", &StructuredInstruction::assembly)
+        .def_ro("opcode_name", &StructuredInstruction::opcode_name)
+        .def_ro("opcode", &StructuredInstruction::opcode)
+        .def_ro("kind", &StructuredInstruction::kind)
+        .def_ro("is_call", &StructuredInstruction::is_call)
+        .def_ro("is_return", &StructuredInstruction::is_return)
+        .def_ro("is_branch", &StructuredInstruction::is_branch)
+        .def_ro("is_conditional_branch", &StructuredInstruction::is_conditional_branch)
+        .def_ro("is_indirect_branch", &StructuredInstruction::is_indirect_branch)
+        .def_ro("is_barrier", &StructuredInstruction::is_barrier)
+        .def_ro("is_trap", &StructuredInstruction::is_trap)
+        .def_ro("is_syscall", &StructuredInstruction::is_syscall)
+        .def_ro("may_load", &StructuredInstruction::may_load)
+        .def_ro("may_store", &StructuredInstruction::may_store)
+        .def_ro("has_delay_slot", &StructuredInstruction::has_delay_slot)
+        .def_ro("is_predicable", &StructuredInstruction::is_predicable)
+        .def_ro("has_branch_target", &StructuredInstruction::has_branch_target)
+        .def_ro("branch_target", &StructuredInstruction::branch_target)
+        .def_ro("operands", &StructuredInstruction::operands)
+        .def_ro("regs_read", &StructuredInstruction::regs_read)
+        .def_ro("regs_written", &StructuredInstruction::regs_written)
+        .def_ro("memory", &StructuredInstruction::memory)
+        .def_ro("memory_incomplete", &StructuredInstruction::memory_incomplete)
+        .def_ro("has_condition", &StructuredInstruction::has_condition)
+        .def_ro("condition", &StructuredInstruction::condition)
+        .def_ro("is_it", &StructuredInstruction::is_it)
+        .def_ro("it_position", &StructuredInstruction::it_position)
+        .def_ro("it_length", &StructuredInstruction::it_length)
+        .def_ro("in_delay_slot", &StructuredInstruction::in_delay_slot)
+        .def_ro("target_code", &StructuredInstruction::target_code);
 
-    py::class_<NyxstoneError>(m, "NyxstoneError").def(py::init()).def_readwrite("err", &NyxstoneError::err);
+    nb::class_<NyxstoneError>(m, "NyxstoneError").def(nb::init<>()).def_rw("err", &NyxstoneError::err);
 
-    py::class_<Nyxstone>(m, "NyxstoneFFI")
-        .def("assemble", &assemble, py::arg("assembly"), py::arg("address") = 0x0, py::arg("labels") = py::dict {})
-        .def("assemble_to_instructions", &assemble_to_instructions, py::arg("assembly"), py::arg("address") = 0x0,
-            py::arg("labels") = py::dict {})
-        .def("disassemble", &disassemble, py::arg("bytes"), py::arg("address") = 0x0, py::arg("count") = 0,
+    nb::class_<Nyxstone>(m, "NyxstoneFFI")
+        .def("assemble", &assemble, "assembly"_a, "address"_a = 0x0, "labels"_a = nb::dict())
+        .def("assemble_to_instructions", &assemble_to_instructions, "assembly"_a, "address"_a = 0x0,
+            "labels"_a = nb::dict())
+        .def("disassemble", &disassemble, "bytes"_a, "address"_a = 0x0, "count"_a = 0,
             "Disassemble bytes to assembly text.\n"
             "count specifies the number of instructions to disassemble, '0' means all instructions")
-        .def("disassemble_to_instructions", &disassemble_to_instructions, py::arg("bytes"), py::arg("address") = 0x0,
-            py::arg("count") = 0x0,
+        .def("disassemble_to_instructions", &disassemble_to_instructions, "bytes"_a, "address"_a = 0x0, "count"_a = 0x0,
             "Disassemble bytes to instruction information.\n"
             "count specifies the number of instructions to disassemble, '0' means all instructions")
-        .def("disassemble_to_structured", &disassemble_to_structured, py::arg("bytes"), py::arg("address") = 0x0,
-            py::arg("count") = 0x0,
+        .def("disassemble_to_structured", &disassemble_to_structured, "bytes"_a, "address"_a = 0x0, "count"_a = 0x0,
             "Disassemble bytes to structured instructions: opcode, flags, operands, registers and memory accesses.\n"
             "count specifies the number of instructions to disassemble, '0' means all instructions");
 
-    m.def("create_nyxstone", &create_nyxstone, py::arg("target_triple"), py::arg("cpu") = "", py::arg("features") = "",
-        py::arg("immediate_style") = NyxstoneBuilder::IntegerBase::Dec, "Create a NyxstoneFFI instance");
+    m.def("create_nyxstone", &create_nyxstone, "target_triple"_a, "cpu"_a = "", "features"_a = "",
+        "immediate_style"_a = NyxstoneBuilder::IntegerBase::Dec, "Create a NyxstoneFFI instance");
 }

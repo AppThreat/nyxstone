@@ -5,14 +5,10 @@ import os
 import subprocess
 import sys
 
-try:
-    from pybind11.setup_helpers import Pybind11Extension
+import sysconfig
 
-    EXTENSION_OPTIONS = {"cxx_std": 17}
-except ImportError:
-    from setuptools import Extension as Pybind11Extension
-
-    EXTENSION_OPTIONS = {}
+import nanobind
+from setuptools import Extension
 
 LLVM_PREFIX_NAME = "NYXSTONE_LLVM_PREFIX"
 
@@ -266,12 +262,27 @@ nyxstone_srcs = glob("nyxstone-cpp/src/*.cpp")
 
 binder = ["nyxstone-cpp/pynyxstone.cpp"]
 
-srcs = sorted(nyxstone_srcs + binder)
+# nanobind's own runtime is compiled into the module (the static variant of nanobind_add_module).
+NANOBIND_LIB = os.path.join(nanobind.source_dir(), "nb_combined.cpp")
+NANOBIND_INCLUDES = [
+    nanobind.include_dir(),
+    os.path.join(os.path.dirname(nanobind.include_dir()), "ext", "robin_map", "include"),
+]
 
-desc = "Python bindings for the nyxstone library, with structured disassembly."
+srcs = sorted(nyxstone_srcs + binder) + [NANOBIND_LIB]
+
+# nanobind can target the stable ABI from CPython 3.12 on (not on free-threaded builds). Such a module is
+# tagged abi3 and loads on every later CPython. Older interpreters get a version-specific module.
+STABLE_ABI_MIN = (3, 12)
+USE_STABLE_ABI = sys.version_info >= STABLE_ABI_MIN and not sysconfig.get_config_var("Py_GIL_DISABLED")
+STABLE_ABI_HEX = "0x030C0000"
 
 extra_link_args = []
 extra_compile_args = []
+if sys.platform == "win32":
+    extra_compile_args += ["/std:c++17", "/EHsc", "/bigobj", "/Zc:__cplusplus"]
+else:
+    extra_compile_args += ["-std=c++17", "-fvisibility=hidden"]
 if sys.platform == "darwin":
     # drop LLVM code that the module never references
     # and export only the module entry point, so that dead_strip can drop what the LLVM archives
@@ -301,24 +312,46 @@ if sys.platform.startswith("linux"):
 # The official LLVM release archives and most LLVM builds are compiled without RTTI. Nyxstone derives
 # from LLVM classes (MCELFStreamer, MCObjectFileInfo), so its sources must be compiled without RTTI too:
 # otherwise the module has undefined typeinfo symbols and fails to import ("undefined symbol:
-# _ZTIN4llvm13MCELFStreamerE"). pybind11 needs RTTI, so only the nyxstone sources get the flag.
+# _ZTIN4llvm13MCELFStreamerE"). nanobind and the binding file need RTTI, so only the nyxstone sources get
+# the flag.
 NO_RTTI_FLAG = "/GR-" if sys.platform == "win32" else "-fno-rtti"
+
+# Flags for nanobind's own runtime (nb_combined.cpp), the same ones its CMake build uses: it does type
+# punning on Python objects, so strict aliasing is off, and release builds drop the long assertion messages.
+if sys.platform == "win32":
+    NANOBIND_LIB_FLAGS = ["/DNB_BUILD", "/DNB_COMPACT_ASSERTIONS", "/D_CRT_SECURE_NO_WARNINGS"]
+else:
+    NANOBIND_LIB_FLAGS = ["-DNB_BUILD", "-DNB_COMPACT_ASSERTIONS", "-fno-strict-aliasing"]
 
 
 class build_ext(_build_ext):
+    """Compiles three groups of sources with different flags: nyxstone (no RTTI), nanobind's runtime
+    and the binding file."""
+
     def build_extension(self, ext):
         compiler = self.compiler
         compile_all = compiler.compile
         core = {os.path.normpath(src) for src in nyxstone_srcs}
+        nb_lib = os.path.normpath(NANOBIND_LIB)
+
+        def group_flags(src):
+            path = os.path.normpath(src)
+            if path in core:
+                return (NO_RTTI_FLAG,)
+            if path == nb_lib:
+                return tuple(NANOBIND_LIB_FLAGS)
+            return ()
 
         def compile_split(sources, output_dir=None, macros=None, include_dirs=None, debug=0,
                           extra_preargs=None, extra_postargs=None, depends=None):
             objects = {}
-            for without_rtti in (False, True):
-                group = [src for src in sources if (os.path.normpath(src) in core) == without_rtti]
-                if not group:
-                    continue
-                postargs = list(extra_postargs or []) + ([NO_RTTI_FLAG] if without_rtti else [])
+            flag_sets = []
+            for src in sources:
+                if group_flags(src) not in flag_sets:
+                    flag_sets.append(group_flags(src))
+            for flags in flag_sets:
+                group = [src for src in sources if group_flags(src) == flags]
+                postargs = list(extra_postargs or []) + list(flags)
                 built = compile_all(group, output_dir, macros, include_dirs, debug,
                                     extra_preargs, postargs, depends)
                 objects.update(zip(group, built))
@@ -332,29 +365,27 @@ class build_ext(_build_ext):
 
 
 ext_modules = [
-    Pybind11Extension(
+    Extension(
         name="nyxstone_cpp",
         sources=srcs,
         include_dirs=["nyxstone-cpp/include/", "nyxstone-cpp/vendor", "nyxstone-cpp/src/"]
+        + NANOBIND_INCLUDES
         + ([llvm_inc_dir] if llvm_inc_dir else []),
+        define_macros=[("Py_LIMITED_API", STABLE_ABI_HEX)] if USE_STABLE_ABI else [],
+        py_limited_api=USE_STABLE_ABI,
+        language="c++",
         libraries=llvm_libs,
         # only needed when a library could not be resolved to an archive (shared LLVM)
         library_dirs=[llvm_lib_dir] if llvm_lib_dir and any(l.startswith("LLVM") for l in llvm_libs) else [],
         extra_objects=llvm_extra_objects,
         extra_compile_args=extra_compile_args,
         extra_link_args=extra_link_args,
-        **EXTENSION_OPTIONS,
     )
 ]
 
+# The name, version and metadata are in pyproject.toml. The wheel is tagged abi3 for CPython 3.12 and later.
 setup(
-    # The import packages are still `nyxstone` and `nyxstone_cpp`.
-    name="appthreat-nyxstone",
-    version="0.1.9",
-    description=desc,
-    author="emproof B.V.",
-    author_email="oss@emproof.com",
-    packages=["nyxstone"],
     ext_modules=ext_modules,
     cmdclass={"build_ext": build_ext},
+    options={"bdist_wheel": {"py_limited_api": "cp312"}} if USE_STABLE_ABI else {},
 )

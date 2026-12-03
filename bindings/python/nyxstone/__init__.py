@@ -1,6 +1,11 @@
 import nyxstone_cpp
 from enum import IntEnum
 
+from ._version import __version__
+
+#: The LLVM version that the compiled module is linked with, f. i. "20.1.8".
+llvm_version: str = nyxstone_cpp.llvm_version
+
 
 class IntegerBase(IntEnum):
     """Styles for immediate printing in Nyxstone.
@@ -162,6 +167,11 @@ class Nyxstone:
             If the creation of the nyxstone instance failed.
         """
 
+        if not isinstance(immediate_style, (int, nyxstone_cpp.IntegerBase)):
+            raise TypeError(
+                "immediate_style must be an IntegerBase, not "
+                f"{type(immediate_style).__name__}"
+            )
         res = nyxstone_cpp.create_nyxstone(
             target_triple, cpu, features, nyxstone_cpp.IntegerBase(immediate_style)
         )
