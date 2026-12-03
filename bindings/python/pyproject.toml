@@ -86,7 +86,7 @@ environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", NYXSTONE_OSX_ARCH = "arm64", 
 select = "*-macosx_x86_64"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.15", NYXSTONE_OSX_ARCH = "x86_64", NYXSTONE_LLVM_PREFIX = "$HOME/llvm20" }
 
-# ----- Windows: official LLVM 20.1.8 release archive (MSVC, /MD) -------------------------------
+# ----- Windows: LLVM 20.1.8 built from source with MSVC and the DLL runtime (ci/build-llvm.sh) ---
 [tool.cibuildwheel.windows]
 before-all = "powershell -ExecutionPolicy Bypass -File {package}/ci/install-llvm-windows.ps1"
 # Forward slashes: cibuildwheel parses the value like a shell and drops backslashes ("C:\\llvm"

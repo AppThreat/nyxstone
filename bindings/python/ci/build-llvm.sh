@@ -1,10 +1,17 @@
 #!/bin/sh
-# Builds the static LLVM 20 libraries that the Linux (glibc) and macOS wheels link, from the official source archive.
+# Builds the static LLVM 20 libraries that the Linux (glibc), macOS and Windows wheels link, from the official source
+# archive.
 #
 # Why not the official binary archives: the LLVM 20 release archives for Linux and macOS (LLVM-20.1.8-Linux-*.tar.xz,
 # LLVM-20.1.8-macOS-*.tar.xz) are built with ThinLTO, so every object in their libLLVM*.a files is LLVM bitcode.
 # Only a linker with an LLVM 20 LTO plugin can use them, which the manylinux images and Xcode do not have. The
-# Windows archive and Alpine's llvm20-static package hold ordinary objects and are used as they are.
+# Windows archive (clang+llvm-20.1.8-x86_64-pc-windows-msvc.tar.xz) holds ordinary objects, but they come from two
+# builds: most libraries use the static C runtime (/MT) and those of AMDGPU, AVR, Hexagon, Lanai, LoongArch, Mips,
+# MSP430, PowerPC and others use the DLL runtime (/MD), and the linker rejects a mix (LNK2038). Alpine's llvm20-static
+# package holds ordinary objects and is used as it is.
+#
+# On Windows the script runs in Git Bash with the MSVC environment set (ci/install-llvm-windows.ps1), and builds
+# against the DLL runtime that CPython uses.
 #
 # What it builds: only the libraries the binding needs (the MC layer, and the Desc, Info, AsmParser, Disassembler and
 # CodeGen libraries of every target; nyxstone registers every target's assembly printer, which lives in CodeGen),
@@ -43,6 +50,14 @@ sha256_check() {
     fi
 }
 
+# Git Bash on Windows: tar reads "C:" as a host name, so work with POSIX forms of the paths.
+if command -v cygpath > /dev/null 2>&1; then
+    PREFIX="$(cygpath -u "${PREFIX}")"
+    WORK="$(cygpath -u "${WORK}")"
+    [ -n "${CACHE}" ] && CACHE="$(cygpath -u "${CACHE}")"
+    [ -n "${NYXSTONE_LLVM_SOURCE:-}" ] && NYXSTONE_LLVM_SOURCE="$(cygpath -u "${NYXSTONE_LLVM_SOURCE}")"
+fi
+
 if [ -n "${CACHE}" ] && [ -z "${TAG}" ]; then
     echo "NYXSTONE_LLVM_CACHE needs NYXSTONE_LLVM_TAG" >&2
     exit 1
@@ -80,10 +95,17 @@ tar -xJf "${SRC_TARBALL}" -C "${SRC}" --strip-components=1 \
     "${SRC_NAME}/llvm" "${SRC_NAME}/cmake" "${SRC_NAME}/third-party"
 
 PLATFORM_ARGS=""
-if [ "$(uname -s)" = Darwin ]; then
-    PLATFORM_ARGS="-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:?set MACOSX_DEPLOYMENT_TARGET}"
-    PLATFORM_ARGS="${PLATFORM_ARGS} -DCMAKE_OSX_ARCHITECTURES=${NYXSTONE_OSX_ARCH:-$(uname -m)}"
-fi
+LIB_PATTERN='libLLVM*.a'
+case "$(uname -s)" in
+    Darwin)
+        PLATFORM_ARGS="-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:?set MACOSX_DEPLOYMENT_TARGET}"
+        PLATFORM_ARGS="${PLATFORM_ARGS} -DCMAKE_OSX_ARCHITECTURES=${NYXSTONE_OSX_ARCH:-$(uname -m)}"
+        ;;
+    MINGW* | MSYS* | CYGWIN*)
+        PLATFORM_ARGS="-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DLLVM_USE_CRT_RELEASE=MD -DLLVM_ENABLE_DIA_SDK=OFF"
+        LIB_PATTERN='LLVM*.lib'
+        ;;
+esac
 
 # shellcheck disable=SC2086
 cmake -S "${SRC}/llvm" -B "${BUILD}" -G Ninja \
@@ -113,8 +135,8 @@ cmake -S "${SRC}/llvm" -B "${BUILD}" -G Ninja \
 # The libraries to build: the MC layer and its base libraries, and for every target its Desc, Info, AsmParser,
 # Disassembler, Utils and CodeGen libraries. Ninja builds what they depend on (and the table generator).
 TARGET_LIBS="$(ninja -C "${BUILD}" -t targets all |
-    sed -n 's/^\(lib\/libLLVM[A-Za-z0-9_]*\.a\): .*/\1/p' |
-    grep -E '^lib/libLLVM(Core|MC|MCParser|MCDisassembler|Support|TargetParser|BinaryFormat|Demangle|Remarks|BitstreamReader|DebugInfoDWARF|DebugInfoCodeView|Object|TextAPI)\.a$|^lib/libLLVM(AArch64|AMDGPU|ARM|AVR|BPF|Hexagon|Lanai|LoongArch|M68k|Mips|MSP430|NVPTX|PowerPC|RISCV|Sparc|SPIRV|SystemZ|VE|WebAssembly|X86|XCore|Xtensa|ARC|CSKY|DirectX)(Desc|Info|AsmParser|Disassembler|Utils|CodeGen)\.a$')"
+    sed -n 's/^\(lib\/\(lib\)\{0,1\}LLVM[A-Za-z0-9_]*\.\(a\|lib\)\): .*/\1/p' |
+    grep -E '^lib/(lib)?LLVM(Core|MC|MCParser|MCDisassembler|Support|TargetParser|BinaryFormat|Demangle|Remarks|BitstreamReader|DebugInfoDWARF|DebugInfoCodeView|Object|TextAPI)\.(a|lib)$|^lib/(lib)?LLVM(AArch64|AMDGPU|ARM|AVR|BPF|Hexagon|Lanai|LoongArch|M68k|Mips|MSP430|NVPTX|PowerPC|RISCV|Sparc|SPIRV|SystemZ|VE|WebAssembly|X86|XCore|Xtensa|ARC|CSKY|DirectX)(Desc|Info|AsmParser|Disassembler|Utils|CodeGen)\.(a|lib)$')"
 echo "$(echo "${TARGET_LIBS}" | wc -l) libraries"
 # shellcheck disable=SC2086
 ninja -C "${BUILD}" -j "${JOBS}" ${TARGET_LIBS}
@@ -124,7 +146,7 @@ rm -rf "${PREFIX}"
 mkdir -p "${PREFIX}/include" "${PREFIX}/lib"
 cp -R "${SRC}/llvm/include/llvm" "${SRC}/llvm/include/llvm-c" "${PREFIX}/include/"
 cp -R "${BUILD}/include/llvm/." "${PREFIX}/include/llvm/"
-cp "${BUILD}"/lib/libLLVM*.a "${PREFIX}/lib/"
+cp "${BUILD}"/lib/${LIB_PATTERN} "${PREFIX}/lib/"
 echo "${VERSION}" > "${PREFIX}/VERSION"
 ls "${PREFIX}/lib" | wc -l
 
