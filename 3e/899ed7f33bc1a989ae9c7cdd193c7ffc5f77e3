@@ -1,0 +1,16 @@
+bindings/python/tests/test_structured.py
+  h_6a4cc5cdf68def 324-328
+src/StructuredARM.cpp
+  h_6a4cc5cdf68def 15,180-199
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e899ed7f33bc1a989ae9c7cdd193c7ffc5f77e3",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
