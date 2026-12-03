@@ -395,6 +395,22 @@ StructuredInstruction StructuredBuilder::build(
     case llvm::Triple::thumbeb:
         decode_arm(context, out);
         break;
+    case llvm::Triple::riscv32:
+    case llvm::Triple::riscv64:
+        decode_riscv(context, out);
+        break;
+    case llvm::Triple::mips:
+    case llvm::Triple::mipsel:
+    case llvm::Triple::mips64:
+    case llvm::Triple::mips64el:
+        decode_mips(context, out);
+        break;
+    case llvm::Triple::ppc:
+    case llvm::Triple::ppcle:
+    case llvm::Triple::ppc64:
+    case llvm::Triple::ppc64le:
+        decode_ppc(context, out);
+        break;
     default:
         break;
     }
