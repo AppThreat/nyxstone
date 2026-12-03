@@ -1,0 +1,19 @@
+bindings/rust/build.rs
+  s_976dd0dda939cf::t_7e03aa3ce10999 13,15-16,25-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "87a53c1c596c9280dbb9f1e9025e5df025c81f7b",
+  "prompts": {},
+  "sessions": {
+    "s_976dd0dda939cf": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_1bbb1ced-c350-42f8-b6a3-bea8e83ad1ea",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
