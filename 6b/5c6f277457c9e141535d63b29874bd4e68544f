@@ -1,0 +1,37 @@
+src/nyxstone.cpp
+  h_6a4cc5cdf68def 4,242-250,817-818,820,823-824,860-866,912-914
+  s_aed2f0bc5388a9::t_955101acd00b10 825,915-916
+include/nyxstone.h
+  s_aed2f0bc5388a9::t_1d5de413349a07 5-6,191-204,216-217
+include/nyxstone_structured.h
+  s_aed2f0bc5388a9::t_fd0e1387d990f2 1-204
+src/StructuredTarget.h
+  s_aed2f0bc5388a9::t_6a39c2e4d67a6c 1-135
+src/StructuredX86.cpp
+  s_aed2f0bc5388a9::t_634e76464be984 1-298
+src/StructuredBuilder.h
+  h_6a4cc5cdf68def 1-40
+src/StructuredInstruction.cpp
+  h_6a4cc5cdf68def 1-416
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b5c6f277457c9e141535d63b29874bd4e68544f",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  },
+  "sessions": {
+    "s_aed2f0bc5388a9": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_a10f7f18-7410-441a-a3d2-4d2dd3e68a60",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
