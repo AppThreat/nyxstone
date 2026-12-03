@@ -20,6 +20,107 @@ class IntegerBase(IntEnum):
     HexSuffix = nyxstone_cpp.IntegerBase.HexSuffix
 
 
+# Types of the structured disassembly result. They are the extension module's own classes.
+StructuredInstruction = nyxstone_cpp.StructuredInstruction
+StructuredOperand = nyxstone_cpp.StructuredOperand
+MemoryAccess = nyxstone_cpp.MemoryAccess
+RegisterAccess = nyxstone_cpp.RegisterAccess
+RegisterRef = nyxstone_cpp.RegisterRef
+OperandKind = nyxstone_cpp.OperandKind
+AccessDirection = nyxstone_cpp.AccessDirection
+Writeback = nyxstone_cpp.Writeback
+InstructionKind = nyxstone_cpp.InstructionKind
+
+
+def _register_to_dict(reg) -> dict | None:
+    if not reg:
+        return None
+    return {
+        "name": reg.name,
+        "asm_name": reg.asm_name,
+        "family": reg.family,
+        "width_bits": reg.width_bits,
+    }
+
+
+def structured_to_dict(insn: "StructuredInstruction") -> dict:
+    """Converts a structured instruction to plain Python data, f. i. for JSON."""
+    return {
+        "address": insn.address,
+        "size": insn.size,
+        "bytes": list(insn.bytes),
+        "assembly": insn.assembly,
+        "opcode_name": insn.opcode_name,
+        "kind": insn.kind.name,
+        "flags": {
+            "call": insn.is_call,
+            "return": insn.is_return,
+            "branch": insn.is_branch,
+            "conditional_branch": insn.is_conditional_branch,
+            "indirect_branch": insn.is_indirect_branch,
+            "barrier": insn.is_barrier,
+            "trap": insn.is_trap,
+            "syscall": insn.is_syscall,
+            "may_load": insn.may_load,
+            "may_store": insn.may_store,
+            "delay_slot": insn.has_delay_slot,
+            "predicable": insn.is_predicable,
+        },
+        "branch_target": insn.branch_target if insn.has_branch_target else None,
+        "operands": [
+            {
+                "kind": op.kind.name,
+                "is_def": op.is_def,
+                "is_use": op.is_use,
+                "reg": _register_to_dict(op.reg),
+                "imm": op.imm if op.kind.name in ("Immediate", "PcRelative") else None,
+                "target": op.target if op.has_target else None,
+                "role": op.role or None,
+                "memory_index": op.memory_index if op.memory_index >= 0 else None,
+            }
+            for op in insn.operands
+        ],
+        "regs_read": [
+            {"reg": _register_to_dict(r.reg), "implicit": r.implicit}
+            for r in insn.regs_read
+        ],
+        "regs_written": [
+            {
+                "reg": _register_to_dict(r.reg),
+                "implicit": r.implicit,
+                "clears_upper": r.clears_upper,
+            }
+            for r in insn.regs_written
+        ],
+        "memory": [
+            {
+                "direction": m.direction.name,
+                "base": _register_to_dict(m.base),
+                "index": _register_to_dict(m.index),
+                "segment": _register_to_dict(m.segment),
+                "scale": m.scale,
+                "displacement": m.displacement,
+                "index_extend": m.index_extend or None,
+                "index_shift": m.index_shift,
+                "writeback": m.writeback.name,
+                "width_bytes": m.width_bytes or None,
+                "width_source": m.width_source or None,
+                "pc_relative": m.pc_relative,
+                "address": m.address if m.has_address else None,
+                "implicit": m.implicit,
+                "decomposed": m.decomposed,
+            }
+            for m in insn.memory
+        ],
+        "memory_incomplete": insn.memory_incomplete,
+        "condition": insn.condition or None,
+        "it_position": insn.it_position,
+        "it_length": insn.it_length,
+        "in_delay_slot": insn.in_delay_slot,
+        "target_code": list(insn.target_code),
+    }
+
+
 class Instruction(nyxstone_cpp.Instruction):
     """
     Extended information of an Instruction.
@@ -193,3 +294,38 @@ class Nyxstone:
         if isinstance(res, nyxstone_cpp.NyxstoneError):
             raise ValueError(res.err)
         return list(map(Instruction._from_cpp_instruction, res))
+
+    def disassemble_to_structured(
+        self, bytecode: list[int], address: int = 0x0, count: int = 0
+    ) -> list["StructuredInstruction"]:
+        """Translates bytes to structured instructions at given start address.
+
+        Each result holds what the LLVM MC layer knows about the instruction: the
+        opcode name, control-flow flags, typed operands, the registers read and
+        written (explicit and implicit, each with its architectural family) and the
+        memory accesses split into base, index, scale, displacement and width.
+
+        Parameters
+        ----------
+        bytes : list[int]
+            The byte code to be disassembled.
+        address : int, optional
+            The absolute address of the byte code (default is 0x0).
+        count : int, optional
+            The number of instructions which should be disassembled, 0 means all (default is 0).
+
+        Raises
+        ------
+        ValueError
+            If disassembling failed.
+
+        Returns
+        -------
+        list[StructuredInstruction]
+            The structured instructions. `structured_to_dict` converts one to plain data.
+        """
+
+        res = self.nyxstone.disassemble_to_structured(bytecode, address, count)
+        if isinstance(res, nyxstone_cpp.NyxstoneError):
+            raise ValueError(res.err)
+        return list(res)

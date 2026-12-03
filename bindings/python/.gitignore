@@ -1,2 +1,7 @@
 dist/
 nyxstone.egg-info/
+
+# build products of an in-place extension build
+*.so
+*.pyd
+__pycache__/
