@@ -73,7 +73,8 @@ struct StructuredOperand {
     /// `MCOI::OperandType` of the operand's description, as LLVM reports it.
     int32_t llvm_operand_type = 0;
     /// Which part of a memory access the operand is: `base`, `index`, `scale`, `displacement`, `segment`,
-    /// `offset`, `shift`, `extend`, `register_list` or empty.
+    /// `offset`, `shift`, `extend`, `register_list`, `writeback_offset` (the register that a post-indexed base grows
+    /// by) or empty.
     std::string role;
     /// The index of the memory access in `StructuredInstruction::memory` this operand belongs to, -1 for none.
     int32_t memory_index = -1;

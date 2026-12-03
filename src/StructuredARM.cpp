@@ -487,9 +487,21 @@ namespace {
             access.decomposed = false;
         }
 
-        // A post-indexed access reaches the base itself, and the offset is the update that follows.
+        // A post-indexed access reaches the base itself, and the offset is the update that follows. A register
+        // offset is then no index of the access and stays on as the operand of the update.
         if (access.writeback == Writeback::PostIndex) {
             access.displacement = 0;
+            if (access.index.valid()) {
+                for (unsigned operand = start; operand < start + length; ++operand) {
+                    if (out.operands[operand].role == "index") {
+                        out.operands[operand].role = "writeback_offset";
+                    }
+                }
+                access.index = RegisterRef {};
+                access.scale = 1;
+                access.index_extend.clear();
+                access.index_shift = 0;
+            }
         }
         if (access.decomposed && !access.index.valid()) {
             resolve_pc_relative(ctx, access, thumb);

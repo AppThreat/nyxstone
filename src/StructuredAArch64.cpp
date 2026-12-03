@@ -444,8 +444,8 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
                 access.writeback = Writeback::PostIndex;
                 const unsigned increment = ctx.reg_id(count - 1);
                 if (increment != 0 && !is_zero_register(ctx, increment)) {
-                    access.index = ctx.regs.get(increment);
-                    set_operand_role(out, count - 1, "index", 0);
+                    // the register that the base is increased by, which is no index of the access
+                    set_operand_role(out, count - 1, "writeback_offset", 0);
                 }
             }
             out.memory.push_back(std::move(access));

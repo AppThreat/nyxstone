@@ -313,6 +313,17 @@ def test_arm_pre_index_load_into_pc_and_register_offset():
     assert shape(access(reg)) == ("Read", "r3", "r2", 1, 0, 4, "None_")
 
 
+def test_post_indexed_register_offset_is_not_an_index():
+    # assembled for the test: strh r1, [r3], r2 and ld1 {v0.16b}, [x0], x1
+    (strh,) = decode("armv7-linux-gnueabihf", "", 0x1000, "b21083e0")
+    assert shape(access(strh)) == ("Write", "r3", None, 1, 0, 2, "PostIndex")
+    assert [op.role for op in strh.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+    assert regs(strh.regs_written) == {"r3"}
+    (ld1,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0070c14c")
+    assert shape(access(ld1)) == ("Read", "x0", None, 1, 0, 16, "PostIndex")
+    assert regs(ld1.regs_read) == {"x0", "x1"}
+
+
 def test_arm_push_and_pop_use_the_register_list_for_the_size():
     # gcc/linux-armhf-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x7c8 push {r3, lr}; 0x7d0 pop {r3, pc}
     (push,) = decode("armv7-linux-gnueabihf", "", 0x7C8, "08402de9")
