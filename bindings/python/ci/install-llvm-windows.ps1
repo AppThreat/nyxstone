@@ -1,9 +1,14 @@
-# Downloads the official LLVM 18 release for Windows (MSVC, Release, /MD) and unpacks the headers and
-# the static libraries into $env:NYXSTONE_LLVM_PREFIX (default C:\llvm).
+# Downloads the official LLVM 20 release for Windows (MSVC, Release, /MD) and unpacks the headers and the static
+# libraries into $env:NYXSTONE_LLVM_PREFIX (default C:\llvm). Unlike the Linux and macOS archives of LLVM 20, this one
+# holds ordinary COFF objects and not LTO bitcode.
+#
+# The SHA-256 is that of clang+llvm-20.1.8-x86_64-pc-windows-msvc.tar.xz. It equals the digest that GitHub publishes for the
+# release asset, and the archive's GPG signature (made by Hans Wennborg, key 0FC3042E345AD05D from
+# https://releases.llvm.org/release-keys.asc) was checked against it.
 $ErrorActionPreference = "Stop"
-$version = "18.1.8"
+$version = "20.1.8"
 $name = "clang+llvm-$version-x86_64-pc-windows-msvc"
-$sha256 = "22c5907db053026cc2a8ff96d21c0f642a90d24d66c23c6d28ee7b1d572b82e8"
+$sha256 = "f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f"
 $prefix = if ($env:NYXSTONE_LLVM_PREFIX) { $env:NYXSTONE_LLVM_PREFIX } else { "C:\llvm" }
 $cache = if ($env:NYXSTONE_LLVM_CACHE) { $env:NYXSTONE_LLVM_CACHE } else { "" }
 

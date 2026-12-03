@@ -20,7 +20,7 @@ LLVM_LIB_DIR_NAME = "NYXSTONE_LLVM_LIB_DIR"
 # Default: every LLVM*.lib / libLLVM*.a in the library directory except the C API import library.
 LLVM_LIBS_NAME = "NYXSTONE_LLVM_LIBS"
 # Space or semicolon separated extra system libraries for the fallback mode.
-# Default on Windows: the system libraries LLVM 18 needs. Default elsewhere: none.
+# Default on Windows: the system libraries LLVM 20 needs. On Linux: pthread, dl, m and rt. On macOS: none.
 LLVM_SYSTEM_LIBS_NAME = "NYXSTONE_LLVM_SYSTEM_LIBS"
 
 # Set to 1 to link libzstd (and libz) from their static archives where one is found next to the
@@ -203,6 +203,10 @@ class ManualLLVMConfig:
             libraries += _split_list(system)
         elif sys.platform == "win32":
             libraries += ["psapi", "shell32", "ole32", "uuid", "advapi32", "ws2_32", "ntdll", "version"]
+        elif sys.platform.startswith("linux"):
+            # The libraries of a manual layout are static and come from build-llvm.sh, which links no zlib, zstd or
+            # terminfo. LLVM's Support library still needs the thread, dynamic loading, math and clock functions.
+            libraries += ["pthread", "dl", "m", "rt"]
 
         libraries, extra_objects = resolve_archives(libraries, self.lib_dir, [])
         return libraries, self.lib_dir, extra_objects
@@ -306,8 +310,11 @@ if sys.platform.startswith("linux"):
     # llvm-config lists -ltinfo and -lxml2, but the MC layer only needs them in code that gc-sections
     # removes. Without --as-needed they stay in DT_NEEDED and auditwheel has to bundle them
     # (libxml2 and liblzma add about 2 MB). The flag is passed as an "object" because those are placed
-    # before the -l options on the link line; extra_link_args come after them.
-    llvm_extra_objects = llvm_extra_objects + ["-Wl,--as-needed"]
+    # before the -l options on the link line; extra_link_args come after them. The archives go in a group
+    # because GNU ld reads each archive once, in order: llvm-config lists them in dependency order, but the archives
+    # of a manual layout (build-llvm.sh) are in alphabetical order, so MC's objects that a target library needs
+    # would be left out.
+    llvm_extra_objects = ["-Wl,--start-group"] + llvm_extra_objects + ["-Wl,--end-group", "-Wl,--as-needed"]
 
 # The official LLVM release archives and most LLVM builds are compiled without RTTI. Nyxstone derives
 # from LLVM classes (MCELFStreamer, MCObjectFileInfo), so its sources must be compiled without RTTI too:
