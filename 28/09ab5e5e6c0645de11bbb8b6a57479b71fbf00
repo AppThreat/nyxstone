@@ -1,0 +1,29 @@
+bindings/python/ci/install-llvm-linux.sh
+  s_47d0c5d99dd370::t_362d470b85b55a 1-56
+bindings/python/ci/install-llvm-macos.sh
+  s_976dd0dda939cf::t_67d25f8060092d 1-49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2809ab5e5e6c0645de11bbb8b6a57479b71fbf00",
+  "prompts": {},
+  "sessions": {
+    "s_47d0c5d99dd370": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_8fb424c6-63c5-4daa-9210-d28fd8cf1100",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_976dd0dda939cf": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_1bbb1ced-c350-42f8-b6a3-bea8e83ad1ea",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
