@@ -1,0 +1,416 @@
+#include "StructuredBuilder.h"
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <llvm/ADT/APInt.h>
+#include <llvm/Config/llvm-config.h>
+#include <llvm/Support/raw_ostream.h>
+#pragma GCC diagnostic pop
+
+#include <algorithm>
+#include <cctype>
+
+namespace nyxstone::structured {
+
+namespace {
+    const RegisterRef EMPTY_REGISTER {};
+
+    std::vector<unsigned> implicit_registers(const llvm::MCInstrDesc& desc, bool uses)
+    {
+        std::vector<unsigned> result;
+#if LLVM_VERSION_MAJOR >= 18
+        for (const llvm::MCPhysReg reg : uses ? desc.implicit_uses() : desc.implicit_defs()) {
+            result.push_back(reg);
+        }
+#else
+        const llvm::MCPhysReg* list = uses ? desc.getImplicitUses() : desc.getImplicitDefs();
+        for (; list != nullptr && *list != 0; ++list) {
+            result.push_back(*list);
+        }
+#endif
+        return result;
+    }
+
+    void add_unique(std::vector<RegisterAccess>& list, const RegisterRef& reg, bool implicit, bool clears_upper)
+    {
+        if (!reg.valid() || reg.is_zero) {
+            return;
+        }
+        for (RegisterAccess& existing : list) {
+            if (existing.reg == reg) {
+                // An explicit mention wins over an implicit one, and a clearing write wins over a plain one.
+                existing.implicit = existing.implicit && implicit;
+                existing.clears_upper = existing.clears_upper || clears_upper;
+                return;
+            }
+        }
+        list.push_back(RegisterAccess { reg, implicit, clears_upper });
+    }
+} // namespace
+
+// Register tuples (`X0_X1`, `R0_R1`, `D0_D1`, `LR_XZR`, `X10_PD`, PPC register pairs) are super-registers in LLVM's
+// tables but not registers that code names, so the family search skips them. A tuple's name joins the names of two
+// registers with an underscore.
+bool RegisterTable::is_tuple(unsigned id)
+{
+    const llvm::StringRef name = m_register_info.getName(id);
+    const size_t underscore = name.find('_');
+    if (underscore != llvm::StringRef::npos) {
+        const llvm::StringRef tail = name.substr(underscore + 1);
+        if (tail == "PD" || (find(name.substr(0, underscore)) != 0 && find(tail) != 0)) {
+            return true;
+        }
+    }
+    static const char* const PREFIXES[] = { "G8p", "Gp", "VSRp", "ACC", "UACC", "WACC", "DMR" };
+    for (const char* prefix : PREFIXES) {
+        const size_t length = std::char_traits<char>::length(prefix);
+        if (name.starts_with(prefix) && name.size() > length && std::isdigit(static_cast<unsigned char>(name[length])) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const RegisterRef& RegisterTable::get(unsigned id)
+{
+    if (id == 0) {
+        return EMPTY_REGISTER;
+    }
+    auto found = m_cache.find(id);
+    if (found != m_cache.end()) {
+        return found->second;
+    }
+    RegisterRef ref;
+    ref.id = id;
+    ref.name = m_register_info.getName(id);
+    {
+        std::string text;
+        llvm::raw_string_ostream stream(text);
+        m_printer.printRegName(stream, id);
+        stream.flush();
+        ref.asm_name = std::move(text);
+    }
+    const unsigned root = family_root(id);
+    ref.family = m_register_info.getName(root);
+    const llvm::StringRef llvm_name = ref.name;
+    ref.is_zero = (m_triple.isAArch64() && (llvm_name == "XZR" || llvm_name == "WZR"))
+        || (m_triple.isMIPS() && (llvm_name == "ZERO" || llvm_name == "ZERO_64"))
+        || (m_triple.isRISCV() && llvm_name == "X0");
+    ref.width_bits = width_bits(id);
+    return m_cache.emplace(id, std::move(ref)).first->second;
+}
+
+unsigned RegisterTable::find(llvm::StringRef llvm_name)
+{
+    if (m_by_name.empty()) {
+        for (unsigned id = 1; id < m_register_info.getNumRegs(); ++id) {
+            const char* name = m_register_info.getName(id);
+            if (name != nullptr) {
+                m_by_name.emplace(name, id);
+            }
+        }
+    }
+    const auto found = m_by_name.find(llvm_name.str());
+    return found == m_by_name.end() ? 0 : found->second;
+}
+
+unsigned RegisterTable::family_root(unsigned id)
+{
+    unsigned current = id;
+    // Each round moves to the widest super-register that is no tuple. Super-register lists are transitive in LLVM's
+    // tables, so one round usually ends it, and the loop covers targets whose lists are not.
+    for (int round = 0; round < 8; ++round) {
+        unsigned best = current;
+        uint32_t best_width = width_bits(current);
+        for (const llvm::MCRegister super : m_register_info.superregs(current)) {
+            if (is_tuple(super)) {
+                continue;
+            }
+            const uint32_t width = width_bits(super);
+            // PowerPC has two 64-bit registers over each 32-bit one: `X3`, and `S3` of the SPE register file, which
+            // 64-bit PowerPC code does not use. The `X` register wins a tie.
+            const bool prefer_x = m_triple.isPPC() && width == best_width && best != current
+                && llvm::StringRef(m_register_info.getName(super)).starts_with("X")
+                && !llvm::StringRef(m_register_info.getName(best)).starts_with("X");
+            if (width > best_width || (width == best_width && best == current) || prefer_x) {
+                best = super;
+                best_width = width;
+            }
+        }
+        if (best == current) {
+            break;
+        }
+        current = best;
+    }
+    return current;
+}
+
+uint32_t RegisterTable::width_bits(unsigned id)
+{
+    // A register's width is the size of the register classes that hold it. A sub-register sits in classes of its own
+    // size, so the smallest one is right. A top-level register can also sit in a class that is sized by what part of
+    // it is usable (x86's `LOW32_ADDR_ACCESS` holds 64-bit registers and has size 32), so for those the largest wins.
+    bool has_real_super = false;
+    for (const llvm::MCRegister super : m_register_info.superregs(id)) {
+        if (!is_tuple(super)) {
+            has_real_super = true;
+            break;
+        }
+    }
+    uint32_t chosen = 0;
+    for (unsigned index = 0; index < m_register_info.getNumRegClasses(); ++index) {
+        const llvm::MCRegisterClass& register_class = m_register_info.getRegClass(index);
+        if (!register_class.contains(id)) {
+            continue;
+        }
+        const uint32_t size = register_class.getSizeInBits();
+        if (size == 0) {
+            continue;
+        }
+        if (chosen == 0 || (has_real_super ? size < chosen : size > chosen)) {
+            chosen = size;
+        }
+    }
+    if (chosen == 0 && m_triple.isRISCV() && m_register_info.getName(id)[0] == 'X') {
+        // RISC-V's integer register classes have a size that depends on XLEN and LLVM's tables give none.
+        const llvm::StringRef name = m_register_info.getName(id);
+        if (name.find('_') == llvm::StringRef::npos) {
+            return m_triple.isArch64Bit() ? 64 : 32;
+        }
+    }
+    return chosen;
+}
+
+bool Context::is_memory_operand(unsigned index) const
+{
+    const llvm::MCOperandInfo* info = operand_info(index);
+    return info != nullptr && info->OperandType == llvm::MCOI::OPERAND_MEMORY;
+}
+
+void set_operand_role(StructuredInstruction& out, unsigned operand, const char* role, int memory_index)
+{
+    if (operand < out.operands.size()) {
+        out.operands[operand].role = role;
+        out.operands[operand].memory_index = memory_index;
+    }
+}
+
+bool is_ordering_only(const Context& ctx)
+{
+    if (!ctx.desc.hasUnmodeledSideEffects()) {
+        return false;
+    }
+    for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+        if (ctx.is_memory_operand(index)) {
+            return false;
+        }
+        const llvm::MCOperandInfo* info = ctx.operand_info(index);
+        const bool predicate = info != nullptr && info->isPredicate();
+        if (ctx.reg_id(index) != 0 && !predicate) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void note_target_code(StructuredInstruction& out, const char* what)
+{
+    if (std::find(out.target_code.begin(), out.target_code.end(), what) == out.target_code.end()) {
+        out.target_code.emplace_back(what);
+    }
+}
+
+bool name_in(llvm::StringRef name, std::initializer_list<const char*> names)
+{
+    for (const char* candidate : names) {
+        if (name == candidate) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AccessDirection direction_from_flags(const llvm::MCInstrDesc& desc)
+{
+    if (desc.mayLoad() && desc.mayStore()) {
+        return AccessDirection::ReadWrite;
+    }
+    if (desc.mayLoad()) {
+        return AccessDirection::Read;
+    }
+    if (desc.mayStore()) {
+        return AccessDirection::Write;
+    }
+    return AccessDirection::None;
+}
+
+StructuredBuilder::StructuredBuilder(const llvm::Target& target, const llvm::Triple& triple,
+    const llvm::MCRegisterInfo& register_info, const llvm::MCInstrInfo& instr_info, const llvm::MCSubtargetInfo& sti,
+    llvm::MCInstPrinter& printer)
+    : m_triple(triple)
+    , m_instr_info(instr_info)
+    , m_sti(sti)
+    , m_register_info(register_info)
+    , m_analysis(target.createMCInstrAnalysis(&instr_info))
+    , m_regs(register_info, printer, triple)
+{
+}
+
+StructuredInstruction StructuredBuilder::build(
+    const llvm::MCInst& inst, uint64_t address, llvm::ArrayRef<uint8_t> bytes, llvm::StringRef text)
+{
+    StructuredInstruction out;
+    out.address = address;
+    out.size = static_cast<uint32_t>(bytes.size());
+    out.bytes.assign(bytes.begin(), bytes.end());
+    out.assembly = text.str();
+
+    const llvm::MCInstrDesc& desc = m_instr_info.get(inst.getOpcode());
+    out.opcode = inst.getOpcode();
+    out.opcode_name = m_instr_info.getName(inst.getOpcode()).str();
+
+    // The target's MCInstrAnalysis refines the descriptor's flags where the descriptor alone is wrong, f. i. ARM's
+    // `pop {pc}`, which no flag marks as a return. Without an analysis object the descriptor stands alone.
+    const llvm::MCInstrAnalysis* analysis = m_analysis.get();
+    out.is_call = analysis != nullptr ? analysis->isCall(inst) : desc.isCall();
+    out.is_return = analysis != nullptr ? analysis->isReturn(inst) : desc.isReturn();
+    out.is_branch = analysis != nullptr ? analysis->isBranch(inst) : desc.isBranch();
+    out.is_conditional_branch = analysis != nullptr ? analysis->isConditionalBranch(inst) : desc.isConditionalBranch();
+    out.is_indirect_branch = analysis != nullptr ? analysis->isIndirectBranch(inst) : desc.isIndirectBranch();
+    out.is_barrier = desc.isBarrier();
+    out.is_trap = desc.isTrap();
+    out.may_load = desc.mayLoad();
+    out.may_store = desc.mayStore();
+    out.has_delay_slot = desc.hasDelaySlot();
+    out.is_predicable = desc.isPredicable();
+
+    uint64_t target = 0;
+    if (analysis != nullptr && (out.is_branch || out.is_call) && analysis->evaluateBranch(inst, address, out.size, target)) {
+        out.has_branch_target = true;
+        out.branch_target = target;
+    }
+
+    // Operands. The first `getNumDefs()` are definitions, variadic operands are definitions when the target says so
+    // (ARM's load-multiple register list), and an optional definition, f. i. ARM's `cc_out`, is one when it names a
+    // register.
+    const unsigned num_defs = desc.getNumDefs();
+    const bool variadic_defs = desc.isVariadic() && desc.variadicOpsAreDefs();
+    const auto infos = desc.operands();
+    out.operands.resize(inst.getNumOperands());
+    for (unsigned index = 0; index < inst.getNumOperands(); ++index) {
+        const llvm::MCOperand& operand = inst.getOperand(index);
+        const llvm::MCOperandInfo* info = index < infos.size() ? &infos[index] : nullptr;
+        StructuredOperand& result = out.operands[index];
+        result.llvm_operand_type = info != nullptr ? info->OperandType : -1;
+
+        bool is_def = index < num_defs || (info == nullptr && variadic_defs);
+        if (info != nullptr && info->isOptionalDef() && operand.isReg() && operand.getReg() != 0) {
+            is_def = true;
+        }
+
+        if (operand.isReg()) {
+            result.reg = m_regs.get(operand.getReg());
+            result.kind = result.reg.valid() ? OperandKind::Register : OperandKind::None;
+            result.is_def = is_def && result.reg.valid();
+            result.is_use = !is_def && result.reg.valid();
+        } else if (operand.isImm()) {
+            const bool pc_relative = info != nullptr
+                && (info->OperandType == llvm::MCOI::OPERAND_PCREL || info->isBranchTarget());
+            result.kind = pc_relative ? OperandKind::PcRelative : OperandKind::Immediate;
+            result.imm = operand.getImm();
+            result.is_use = true;
+            if (pc_relative && out.has_branch_target) {
+                result.has_target = true;
+                result.target = out.branch_target;
+            }
+        } else if (operand.isExpr()) {
+            result.kind = OperandKind::Expression;
+            result.is_use = true;
+        } else {
+            result.kind = OperandKind::Other;
+            result.is_use = true;
+        }
+    }
+
+    // Registers read and written: explicit operands first, then the implicit lists from the descriptor.
+    for (const StructuredOperand& operand : out.operands) {
+        if (operand.kind != OperandKind::Register) {
+            continue;
+        }
+        if (operand.is_def) {
+            add_unique(out.regs_written, operand.reg, false, false);
+        }
+        if (operand.is_use) {
+            add_unique(out.regs_read, operand.reg, false, false);
+        }
+    }
+
+    const std::vector<unsigned> implicit_uses = implicit_registers(desc, true);
+    const std::vector<unsigned> implicit_defs = implicit_registers(desc, false);
+
+    // Writes that clear the rest of their family. The mask holds one bit per explicit definition, then one per
+    // implicit definition, in that order.
+    llvm::APInt clears(static_cast<unsigned>(std::max<size_t>(1, num_defs + implicit_defs.size())), 0);
+    bool any_clears = false;
+    if (analysis != nullptr && num_defs + implicit_defs.size() > 0) {
+        any_clears = analysis->clearsSuperRegisters(m_register_info, inst, clears);
+    }
+    if (any_clears) {
+        for (unsigned index = 0; index < num_defs && index < out.operands.size(); ++index) {
+            if (clears[index] && out.operands[index].kind == OperandKind::Register) {
+                for (RegisterAccess& written : out.regs_written) {
+                    if (written.reg == out.operands[index].reg) {
+                        written.clears_upper = true;
+                    }
+                }
+            }
+        }
+    }
+    for (unsigned reg : implicit_uses) {
+        add_unique(out.regs_read, m_regs.get(reg), true, false);
+    }
+    for (size_t index = 0; index < implicit_defs.size(); ++index) {
+        const bool clears_upper = any_clears && clears[static_cast<unsigned>(num_defs + index)];
+        add_unique(out.regs_written, m_regs.get(implicit_defs[index]), true, clears_upper);
+    }
+
+    // The access may be incomplete until the architecture's decoder has handled the opcode.
+    out.memory_incomplete = out.may_load || out.may_store;
+
+    Context context { inst, desc, m_instr_info, m_sti, analysis, m_triple, m_regs, m_state, address, out.size,
+        m_instr_info.getName(inst.getOpcode()), text };
+    switch (m_triple.getArch()) {
+    case llvm::Triple::x86:
+    case llvm::Triple::x86_64:
+        decode_x86(context, out);
+        break;
+    default:
+        break;
+    }
+
+    if (!out.memory.empty()) {
+        note_target_code(out, "memory");
+    }
+    if (!out.memory.empty() && !std::any_of(out.memory.begin(), out.memory.end(), [](const MemoryAccess& access) {
+            return !access.decomposed;
+        })) {
+        out.memory_incomplete = false;
+    }
+
+    if (out.is_trap) {
+        out.kind = InstructionKind::Trap;
+    } else if (out.is_return) {
+        out.kind = InstructionKind::Return;
+    } else if (out.is_call) {
+        out.kind = out.has_branch_target ? InstructionKind::Call : InstructionKind::IndirectCall;
+    } else if (out.is_conditional_branch) {
+        out.kind = InstructionKind::ConditionalBranch;
+    } else if (out.is_indirect_branch) {
+        out.kind = InstructionKind::IndirectBranch;
+    } else if (out.is_branch) {
+        out.kind = out.has_branch_target ? InstructionKind::Branch : InstructionKind::IndirectBranch;
+    }
+    return out;
+}
+
+} // namespace nyxstone::structured

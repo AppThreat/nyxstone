@@ -1,6 +1,7 @@
 #include "nyxstone.h"
 
 #include "ELFStreamerWrapper.h"
+#include "StructuredBuilder.h"
 #include "Target/AArch64/MCTargetDesc/AArch64FixupKinds.h"
 #include "Target/AArch64/MCTargetDesc/AArch64MCExpr.h"
 #include "Target/ARM/MCTargetDesc/ARMFixupKinds.h"
@@ -235,6 +236,15 @@ tl::expected<std::vector<Nyxstone::Instruction>, std::string> Nyxstone::disassem
     std::vector<Nyxstone::Instruction> instructions;
     return disassemble_impl(bytes, address, count, nullptr, &instructions).transform([&instructions]() {
         return std::move(instructions);
+    });
+}
+
+tl::expected<std::vector<StructuredInstruction>, std::string> Nyxstone::disassemble_to_structured(
+    const std::vector<uint8_t>& bytes, uint64_t address, size_t count) const
+{
+    std::vector<StructuredInstruction> structured;
+    return disassemble_impl(bytes, address, count, nullptr, nullptr, &structured).transform([&structured]() {
+        return std::move(structured);
     });
 }
 
@@ -804,10 +814,14 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
 }
 
 tl::expected<void, std::string> Nyxstone::disassemble_impl(const std::vector<uint8_t>& bytes, uint64_t address,
-    size_t count, std::string* disassembly, std::vector<Instruction>* instructions) const
+    size_t count, std::string* disassembly, std::vector<Instruction>* instructions,
+    std::vector<StructuredInstruction>* structured) const
 {
-    if (disassembly == nullptr && instructions == nullptr) {
+    if (disassembly == nullptr && instructions == nullptr && structured == nullptr) {
         return {};
+    }
+    if (structured != nullptr) {
+        structured->clear();
     }
 
     if (disassembly != nullptr) {
@@ -843,6 +857,13 @@ tl::expected<void, std::string> Nyxstone::disassemble_impl(const std::vector<uin
     // Reused across iterations: avoids a heap allocation per disassembled
     // instruction. The printer appends to the string; we clear it each round.
     llvm::SmallString<64> insn_buf;
+    // The structured decoder carries IT-block and delay-slot state from one instruction to the next, so one builder
+    // serves the whole call.
+    std::unique_ptr<structured::StructuredBuilder> structured_builder;
+    if (structured != nullptr) {
+        structured_builder = std::make_unique<structured::StructuredBuilder>(
+            target, triple, *register_info, *instruction_info, *subtarget_info, *instruction_printer);
+    }
     while (true) {
         llvm::MCInst insn;
         uint64_t insn_size = 0;
@@ -886,6 +907,11 @@ tl::expected<void, std::string> Nyxstone::disassemble_impl(const std::vector<uin
             new_insn.assembly.assign(insn_view.data(), insn_view.size());
             new_insn.bytes.assign(data.begin() + pos, data.begin() + pos + insn_size);
             instructions->push_back(std::move(new_insn));
+        }
+
+        if (structured != nullptr) {
+            structured->push_back(structured_builder->build(insn, address + pos,
+                llvm::ArrayRef<u8>(data.data() + pos, static_cast<size_t>(insn_size)), insn_view));
         }
 
         insn_count += 1;

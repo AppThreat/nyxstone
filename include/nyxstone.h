@@ -2,6 +2,8 @@
 
 #include <expected.hpp>
 
+#include "nyxstone_structured.h"
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <llvm/BinaryFormat/ELF.h>
@@ -186,6 +188,20 @@ public:
     tl::expected<std::vector<Instruction>, std::string> disassemble_to_instructions(
         const std::vector<uint8_t>& bytes, uint64_t address, size_t count) const;
 
+    /// @brief Translates bytes to structured instructions at a given start address.
+    ///
+    /// Each result holds what LLVM's MC layer knows about the instruction beyond its text: the opcode, the control-flow
+    /// flags, the operands with their roles, the registers read and written, and the memory accesses split into base,
+    /// index, scale, displacement and width. The text and bytes are the ones `disassemble_to_instructions` gives.
+    ///
+    /// @param bytes The byte code to be disassembled.
+    /// @param address The absolute address of the byte code.
+    /// @param count The number of instructions which should be disassembled, 0 means all.
+    ///
+    /// @return The structured instructions on success, an error string otherwise.
+    tl::expected<std::vector<StructuredInstruction>, std::string> disassemble_to_structured(
+        const std::vector<uint8_t>& bytes, uint64_t address, size_t count) const;
+
 private:
     // Uses LLVM to assemble instructions.
     // Utilizes some custom overloads to import user-supplied label definitions and extract instruction details.
@@ -197,7 +213,8 @@ private:
 
     // Uses LLVM to disassemble instructions.
     tl::expected<void, std::string> disassemble_impl(const std::vector<uint8_t>& bytes, uint64_t address, size_t count,
-        std::string* disassembly, std::vector<Instruction>* instructions) const;
+        std::string* disassembly, std::vector<Instruction>* instructions,
+        std::vector<StructuredInstruction>* structured = nullptr) const;
 
     /// The LLVM triple
     llvm::Triple triple;
