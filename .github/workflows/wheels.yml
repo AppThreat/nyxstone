@@ -1,0 +1,146 @@
+# DRAFT: binary wheels of the Python binding with LLVM 18 linked statically.
+#
+# Distribution name: appthreat-nyxstone (import names unchanged: nyxstone, nyxstone_cpp).
+# Build configuration: [tool.cibuildwheel] in bindings/python/pyproject.toml, helper scripts in
+# bindings/python/ci/. Nothing here publishes anything: the wheels are uploaded as workflow
+# artifacts only. See the marked placeholder at the bottom for trusted publishing.
+#
+# Verified by hand before this file was written (see the spike notes): cibuildwheel 4.3.5 on an
+# Apple silicon Mac for macOS arm64, manylinux_2_28 aarch64 and x86_64, and musllinux_1_2 aarch64;
+# Windows x64 by plain `pip wheel` on a Windows 11 VM. Not run on GitHub: this workflow itself,
+# musllinux x86_64, macOS x86_64.
+name: wheels
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/wheels.yml"
+      - "bindings/python/**"
+      - "src/**"
+      - "include/**"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sdist:
+    # The source distribution does not need LLVM (setup.py skips the LLVM lookup for sdist).
+    name: sdist
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build sdist
+        run: pipx run build --sdist --outdir dist bindings/python
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: manylinux x86_64
+            artifact: manylinux-x86_64
+            os: ubuntu-24.04
+            archs: x86_64
+            build: "cp3*-manylinux_*"
+          - name: manylinux aarch64
+            artifact: manylinux-aarch64
+            os: ubuntu-24.04-arm
+            archs: aarch64
+            build: "cp3*-manylinux_*"
+          - name: musllinux x86_64
+            artifact: musllinux-x86_64
+            os: ubuntu-24.04
+            archs: x86_64
+            build: "cp3*-musllinux_*"
+          - name: musllinux aarch64
+            artifact: musllinux-aarch64
+            os: ubuntu-24.04-arm
+            archs: aarch64
+            build: "cp3*-musllinux_*"
+          # arm64 uses the official LLVM archive built for macOS 11 (wheel tag macosx_11_0_arm64),
+          # so the runner version does not matter. macos-14 is not in the current runner-images
+          # list, macos-15 is.
+          - name: macOS arm64
+            artifact: macos-arm64
+            os: macos-15
+            archs: arm64
+            build: "cp3*-macosx_*"
+          # x86_64 uses Homebrew llvm@18; pyproject.toml sets MACOSX_DEPLOYMENT_TARGET=15.0 for it.
+          # Intel runner label: macos-15-intel (macos-13 is no longer listed). NOT TESTED.
+          - name: macOS x86_64
+            artifact: macos-x86_64
+            os: macos-15-intel
+            archs: x86_64
+            build: "cp3*-macosx_*"
+          - name: Windows x64
+            artifact: windows-x64
+            os: windows-2022
+            archs: AMD64
+            build: "cp3*-win_*"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # bindings/python/nyxstone-cpp/{include,src,vendor} are symlinks to the top-level directories.
+      # Windows checkouts do not reliably create them, so replace them by copies.
+      - name: Replace symlinks by copies (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: bindings/python/nyxstone-cpp
+        run: |
+          for d in include src vendor; do
+            rm -rf "$d"
+            cp -r "../../../$d" "$d"
+          done
+          ls
+
+      - name: Build wheels
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
+        with:
+          package-dir: bindings/python
+          output-dir: wheelhouse
+        env:
+          CIBW_BUILD: ${{ matrix.build }}
+          CIBW_ARCHS: ${{ matrix.archs }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-${{ matrix.artifact }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------
+  # PUBLISHING PLACEHOLDER. Intentionally not enabled: nothing may be uploaded to PyPI from the
+  # spike. When the distribution name is registered, add a PyPI "trusted publisher" for this
+  # repository and workflow, then enable a job like the following (needs `id-token: write` and a
+  # GitHub environment named `pypi`; no API token is stored anywhere):
+  #
+  #   publish:
+  #     needs: [sdist, wheels]
+  #     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  #     runs-on: ubuntu-24.04
+  #     environment: pypi
+  #     permissions:
+  #       id-token: write
+  #     steps:
+  #       - uses: actions/download-artifact@<pinned sha> # v8.0.2
+  #         with:
+  #           path: dist
+  #           merge-multiple: true
+  #       - uses: pypa/gh-action-pypi-publish@<pinned sha> # v1.14.3
+  # ---------------------------------------------------------------------------------------------
