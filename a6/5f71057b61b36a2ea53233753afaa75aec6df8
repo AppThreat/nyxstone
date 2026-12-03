@@ -1,0 +1,32 @@
+bindings/python/nyxstone-cpp/pynyxstone.cpp
+  h_6a4cc5cdf68def 176-177
+include/nyxstone_structured.h
+  h_6a4cc5cdf68def 160-161,199-200
+src/StructuredAArch64.cpp
+  h_6a4cc5cdf68def 24-25,70-76,137-146,372-373
+src/StructuredARM.cpp
+  h_6a4cc5cdf68def 21-22,74-75,105-108,232,315-320,322-323,325-334,338-351,355-373,376-383,385-396,399-401,403-427,429-441,443-452,454-456,459-468,470-484,486-487,490-497
+src/StructuredInstruction.cpp
+  h_6a4cc5cdf68def 61-62,70-71,103-104,281-282,311-312
+src/StructuredMips.cpp
+  h_6a4cc5cdf68def 82-83
+src/StructuredPPC.cpp
+  h_6a4cc5cdf68def 25
+src/StructuredRISCV.cpp
+  h_6a4cc5cdf68def 31-43,154-155
+src/StructuredTarget.h
+  h_6a4cc5cdf68def 97-98
+src/StructuredX86.cpp
+  h_6a4cc5cdf68def 129-130,261,268-269,287-289
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a65f71057b61b36a2ea53233753afaa75aec6df8",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
