@@ -28,18 +28,19 @@ namespace {
         { "FSW", 4, AccessDirection::Write }, { "FSD", 8, AccessDirection::Write },
         { "FSQ", 16, AccessDirection::Write },
         // Compressed forms
-        { "C_LW", 4, AccessDirection::Read }, { "C_LD", 8, AccessDirection::Read }, { "C_LQ", 16, AccessDirection::Read },
-        { "C_LWSP", 4, AccessDirection::Read }, { "C_LDSP", 8, AccessDirection::Read },
-        { "C_LQSP", 16, AccessDirection::Read }, { "C_FLW", 4, AccessDirection::Read },
-        { "C_FLD", 8, AccessDirection::Read }, { "C_FLWSP", 4, AccessDirection::Read },
-        { "C_FLDSP", 8, AccessDirection::Read }, { "C_LBU", 1, AccessDirection::Read },
-        { "C_LH", 2, AccessDirection::Read }, { "C_LHU", 2, AccessDirection::Read },
-        { "C_SW", 4, AccessDirection::Write }, { "C_SD", 8, AccessDirection::Write },
-        { "C_SQ", 16, AccessDirection::Write }, { "C_SWSP", 4, AccessDirection::Write },
-        { "C_SDSP", 8, AccessDirection::Write }, { "C_SQSP", 16, AccessDirection::Write },
-        { "C_FSW", 4, AccessDirection::Write }, { "C_FSD", 8, AccessDirection::Write },
-        { "C_FSWSP", 4, AccessDirection::Write }, { "C_FSDSP", 8, AccessDirection::Write },
-        { "C_SB", 1, AccessDirection::Write }, { "C_SH", 2, AccessDirection::Write } };
+        { "C_LW", 4, AccessDirection::Read }, { "C_LD", 8, AccessDirection::Read },
+        { "C_LQ", 16, AccessDirection::Read }, { "C_LWSP", 4, AccessDirection::Read },
+        { "C_LDSP", 8, AccessDirection::Read }, { "C_LQSP", 16, AccessDirection::Read },
+        { "C_FLW", 4, AccessDirection::Read }, { "C_FLD", 8, AccessDirection::Read },
+        { "C_FLWSP", 4, AccessDirection::Read }, { "C_FLDSP", 8, AccessDirection::Read },
+        { "C_LBU", 1, AccessDirection::Read }, { "C_LH", 2, AccessDirection::Read },
+        { "C_LHU", 2, AccessDirection::Read }, { "C_SW", 4, AccessDirection::Write },
+        { "C_SD", 8, AccessDirection::Write }, { "C_SQ", 16, AccessDirection::Write },
+        { "C_SWSP", 4, AccessDirection::Write }, { "C_SDSP", 8, AccessDirection::Write },
+        { "C_SQSP", 16, AccessDirection::Write }, { "C_FSW", 4, AccessDirection::Write },
+        { "C_FSD", 8, AccessDirection::Write }, { "C_FSWSP", 4, AccessDirection::Write },
+        { "C_FSDSP", 8, AccessDirection::Write }, { "C_SB", 1, AccessDirection::Write },
+        { "C_SH", 2, AccessDirection::Write } };
 
     struct Atomic {
         const char* stem;
@@ -150,7 +151,8 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
             access.first_operand = static_cast<int32_t>(index);
             access.operand_count = 1;
             set_operand_role(out, index, "base", 0);
-            const bool has_offset = !vector && index + 1 < fixed && ctx.is_imm(index + 1) && !ctx.is_memory_operand(index + 2);
+            const bool has_offset
+                = !vector && index + 1 < fixed && ctx.is_imm(index + 1) && !ctx.is_memory_operand(index + 2);
             if (has_offset) {
                 access.displacement = ctx.imm(index + 1);
                 access.operand_count = 2;

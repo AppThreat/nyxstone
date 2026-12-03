@@ -22,8 +22,7 @@ namespace {
     // forms (`LWZX` to `LWZUX`). The G8RC variants end in `8` (`LWZ8`).
     const std::unordered_map<std::string, uint32_t>& widths()
     {
-        static const std::unordered_map<std::string, uint32_t> TABLE = {
-            // D and DS forms
+        static const std::unordered_map<std::string, uint32_t> TABLE = { // D and DS forms
             { "LBZ", 1 }, { "LHZ", 2 }, { "LHA", 2 }, { "LWZ", 4 }, { "LWA", 4 }, { "LD", 8 }, { "LQ", 16 },
             { "LFS", 4 }, { "LFD", 8 }, { "LXV", 16 }, { "LXSD", 8 }, { "LXSSP", 4 }, { "STB", 1 }, { "STH", 2 },
             { "STW", 4 }, { "STD", 8 }, { "STQ", 16 }, { "STFS", 4 }, { "STFD", 8 }, { "STXV", 16 }, { "STXSD", 8 },

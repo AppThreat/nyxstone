@@ -157,8 +157,8 @@ struct StructuredInstruction {
     bool is_conditional_branch = false;
     bool is_indirect_branch = false;
     bool is_barrier = false;
-    /// A breakpoint, an undefined instruction or a conditional trap. LLVM's own `isTrap` flag covers only some of these:
-    /// per-architecture opcode lists add the rest.
+    /// A breakpoint, an undefined instruction or a conditional trap. LLVM's own `isTrap` flag covers only some of
+    /// these: per-architecture opcode lists add the rest.
     bool is_trap = false;
     /// A system call or supervisor call (`syscall`, `svc`, `ecall`, `sc`). LLVM flags some of these as calls.
     bool is_syscall = false;
@@ -196,8 +196,8 @@ struct StructuredInstruction {
     bool in_delay_slot = false;
 
     /// What the architecture's own code added to what LLVM's tables give for this instruction, as a list of
-    /// `memory`, `flag:trap`, `flag:syscall`, `flag:return`, `flag:call`, `stack_pointer`, `pc_relative_target`, `condition`,
-    /// `it_block` and `delay_slot`. An instruction with an empty list is described by LLVM's tables alone.
+    /// `memory`, `flag:trap`, `flag:syscall`, `flag:return`, `flag:call`, `stack_pointer`, `pc_relative_target`,
+    /// `condition`, `it_block` and `delay_slot`. An instruction with an empty list is described by LLVM's tables alone.
     std::vector<std::string> target_code;
 };
 

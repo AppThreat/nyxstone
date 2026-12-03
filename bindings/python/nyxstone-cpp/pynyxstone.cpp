@@ -173,7 +173,8 @@ PYBIND11_MODULE(nyxstone_cpp, m)
         .def_readonly("is_zero", &RegisterRef::is_zero)
         .def("__bool__", &RegisterRef::valid)
         .def("__eq__", [](const RegisterRef& a, const RegisterRef& b) { return a == b; })
-        .def("__repr__", [](const RegisterRef& r) { return r.valid() ? "<Register " + r.asm_name + ">" : "<Register none>"; });
+        .def("__repr__",
+            [](const RegisterRef& r) { return r.valid() ? "<Register " + r.asm_name + ">" : "<Register none>"; });
 
     py::class_<StructuredOperand>(m, "StructuredOperand")
         .def_readonly("kind", &StructuredOperand::kind)

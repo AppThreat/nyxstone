@@ -79,7 +79,8 @@ namespace {
             // MIPS16: the stem is the first one or two letters after L or S: Lw, Lb, Lbu, Sw ...
             for (size_t length : { size_t { 3 }, size_t { 2 } }) {
                 const auto found = stems().find(text.substr(0, length));
-                if (found != stems().end() && text.size() > length && std::isupper(static_cast<unsigned char>(text[length])) != 0) {
+                if (found != stems().end() && text.size() > length
+                    && std::isupper(static_cast<unsigned char>(text[length])) != 0) {
                     return &found->second;
                 }
             }

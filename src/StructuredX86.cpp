@@ -126,8 +126,8 @@ namespace {
         return 0;
     }
 
-    MemoryAccess implicit_access(Context& ctx, AccessDirection direction, unsigned base, int64_t displacement,
-        uint32_t width)
+    MemoryAccess implicit_access(
+        Context& ctx, AccessDirection direction, unsigned base, int64_t displacement, uint32_t width)
     {
         MemoryAccess access;
         access.direction = direction;
@@ -258,15 +258,15 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
     // Stack instructions: the access goes through the stack pointer.
     const bool pushes = starts_with_any(name, { "PUSH", "CALL", "LCALL" }) && !name.starts_with("PUSHA");
     const bool pops = (name.starts_with("POP") && !name.starts_with("POPA") && !name.starts_with("POPCNT"))
-        || name.starts_with("RET")
-        || name.starts_with("LRET") || name.starts_with("IRET");
+        || name.starts_with("RET") || name.starts_with("LRET") || name.starts_with("IRET");
     if (pushes || pops) {
         uint32_t width = operand_size_from_name(name, pointer_size);
         if (name.starts_with("LCALL") || name.starts_with("LRET") || name.starts_with("IRET")) {
             width *= 2; // the far forms move an offset and a selector
         }
         const unsigned sp = stack_pointer(ctx);
-        // LLVM's tables give `call` a use of the stack pointer and `ret` none, and neither a definition. Both change it.
+        // LLVM's tables give `call` a use of the stack pointer and `ret` none, and neither a definition. Both change
+        // it.
         const RegisterRef& sp_ref = ctx.regs.get(sp);
         bool sp_read = false;
         bool sp_written = false;
@@ -284,8 +284,9 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             out.regs_written.push_back(RegisterAccess { sp_ref, true, false });
             note_target_code(out, "stack_pointer");
         }
-        out.memory.push_back(pushes ? implicit_access(ctx, AccessDirection::Write, sp, -static_cast<int64_t>(width), width)
-                                    : implicit_access(ctx, AccessDirection::Read, sp, 0, width));
+        out.memory.push_back(pushes
+                ? implicit_access(ctx, AccessDirection::Write, sp, -static_cast<int64_t>(width), width)
+                : implicit_access(ctx, AccessDirection::Read, sp, 0, width));
         handled = true;
     } else if (name == "LEAVE" || name == "LEAVE64") {
         const unsigned frame = ctx.regs.find(pointer_size == 8 ? "RBP" : "EBP");

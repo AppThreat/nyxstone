@@ -94,7 +94,8 @@ struct Context {
     bool is_imm(unsigned index) const { return index < inst.getNumOperands() && inst.getOperand(index).isImm(); }
     unsigned reg_id(unsigned index) const
     {
-        // `getReg()` gives an `unsigned` before LLVM 19 and an `MCRegister` after, so the value goes through a variable.
+        // `getReg()` gives an `unsigned` before LLVM 19 and an `MCRegister` after, so the value goes through a
+        // variable.
         if (!is_reg(index)) {
             return 0;
         }

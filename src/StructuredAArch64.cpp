@@ -21,8 +21,8 @@ namespace {
         static const struct {
             const char* type;
             uint32_t bytes;
-        } TYPES[] = { { "X", 8 }, { "W", 4 }, { "S", 4 }, { "D", 8 }, { "Q", 16 }, { "B", 1 }, { "BB", 1 },
-            { "H", 2 }, { "HH", 2 }, { "SBW", 1 }, { "SBX", 1 }, { "SHW", 2 }, { "SHX", 2 }, { "SW", 4 },
+        } TYPES[] = { { "X", 8 }, { "W", 4 }, { "S", 4 }, { "D", 8 }, { "Q", 16 }, { "B", 1 }, { "BB", 1 }, { "H", 2 },
+            { "HH", 2 }, { "SBW", 1 }, { "SBX", 1 }, { "SHW", 2 }, { "SHX", 2 }, { "SW", 4 },
             // the SIMD&FP forms of the unscaled-with-acquire loads and the release stores
             { "", 4 }, { "b", 1 }, { "h", 2 }, { "s", 4 }, { "d", 8 }, { "q", 16 } };
         for (const auto& entry : TYPES) {
@@ -67,13 +67,13 @@ namespace {
             AccessDirection direction;
         };
         // Longest first, because `LDRSW` starts with `LDR` and `LDUR` is not `LDR`.
-        static const Stem STEMS[] = { { "LDNP", true, false, AccessDirection::Read },
-            { "STNP", true, false, AccessDirection::Write }, { "LDUR", false, true, AccessDirection::Read },
-            { "STUR", false, true, AccessDirection::Write }, { "LDTR", false, true, AccessDirection::Read },
-            { "STTR", false, true, AccessDirection::Write }, { "PRFUM", false, true, AccessDirection::None },
-            { "PRFM", false, false, AccessDirection::None }, { "LDP", true, false, AccessDirection::Read },
-            { "STP", true, false, AccessDirection::Write }, { "LDR", false, false, AccessDirection::Read },
-            { "STR", false, false, AccessDirection::Write } };
+        static const Stem STEMS[]
+            = { { "LDNP", true, false, AccessDirection::Read }, { "STNP", true, false, AccessDirection::Write },
+                  { "LDUR", false, true, AccessDirection::Read }, { "STUR", false, true, AccessDirection::Write },
+                  { "LDTR", false, true, AccessDirection::Read }, { "STTR", false, true, AccessDirection::Write },
+                  { "PRFUM", false, true, AccessDirection::None }, { "PRFM", false, false, AccessDirection::None },
+                  { "LDP", true, false, AccessDirection::Read }, { "STP", true, false, AccessDirection::Write },
+                  { "LDR", false, false, AccessDirection::Read }, { "STR", false, false, AccessDirection::Write } };
         Form form;
         for (const Stem& stem : STEMS) {
             if (!name.starts_with(stem.text)) {
@@ -134,17 +134,16 @@ namespace {
         };
         // `LDAPR` before `LDAP...`, `LDAXR` before `LDAR`, and so on: each stem is tried against the whole name.
         static const Stem STEMS[] = { { "LDAXP", AccessDirection::Read }, { "LDAXR", AccessDirection::Read },
-            { "LDXP", AccessDirection::Read }, { "LDXR", AccessDirection::Read },
-            { "LDAPR", AccessDirection::Read }, { "LDLAR", AccessDirection::Read },
-            { "LDAR", AccessDirection::Read }, { "STLXP", AccessDirection::Write },
-            { "STLXR", AccessDirection::Write }, { "STXP", AccessDirection::Write },
-            { "STXR", AccessDirection::Write }, { "STLLR", AccessDirection::Write },
-            { "STLR", AccessDirection::Write }, { "LDADD", AccessDirection::ReadWrite },
-            { "LDCLR", AccessDirection::ReadWrite }, { "LDEOR", AccessDirection::ReadWrite },
-            { "LDSET", AccessDirection::ReadWrite }, { "LDSMAX", AccessDirection::ReadWrite },
-            { "LDSMIN", AccessDirection::ReadWrite }, { "LDUMAX", AccessDirection::ReadWrite },
-            { "LDUMIN", AccessDirection::ReadWrite }, { "SWP", AccessDirection::ReadWrite },
-            { "CASP", AccessDirection::ReadWrite }, { "CAS", AccessDirection::ReadWrite } };
+            { "LDXP", AccessDirection::Read }, { "LDXR", AccessDirection::Read }, { "LDAPR", AccessDirection::Read },
+            { "LDLAR", AccessDirection::Read }, { "LDAR", AccessDirection::Read }, { "STLXP", AccessDirection::Write },
+            { "STLXR", AccessDirection::Write }, { "STXP", AccessDirection::Write }, { "STXR", AccessDirection::Write },
+            { "STLLR", AccessDirection::Write }, { "STLR", AccessDirection::Write },
+            { "LDADD", AccessDirection::ReadWrite }, { "LDCLR", AccessDirection::ReadWrite },
+            { "LDEOR", AccessDirection::ReadWrite }, { "LDSET", AccessDirection::ReadWrite },
+            { "LDSMAX", AccessDirection::ReadWrite }, { "LDSMIN", AccessDirection::ReadWrite },
+            { "LDUMAX", AccessDirection::ReadWrite }, { "LDUMIN", AccessDirection::ReadWrite },
+            { "SWP", AccessDirection::ReadWrite }, { "CASP", AccessDirection::ReadWrite },
+            { "CAS", AccessDirection::ReadWrite } };
         Form form;
         for (const Stem& stem : STEMS) {
             if (!name.starts_with(stem.text)) {
@@ -370,8 +369,8 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
                 access.index = ctx.regs.get(ctx.reg_id(count - 3));
                 const bool signed_extend = ctx.imm(count - 2) != 0;
                 const bool shifted = ctx.imm(count - 1) != 0;
-                access.index_extend = form.index_is_word ? (signed_extend ? "sxtw" : "uxtw")
-                                                         : (signed_extend ? "sxtx" : "lsl");
+                access.index_extend
+                    = form.index_is_word ? (signed_extend ? "sxtw" : "uxtw") : (signed_extend ? "sxtx" : "lsl");
                 // The shift is the element size's log2 whenever the instruction's shift flag is set. For a
                 // prefetch the amount is fixed by the instruction.
                 access.index_shift = shifted && form.element != 0 ? log2_exact(form.element) : 0;

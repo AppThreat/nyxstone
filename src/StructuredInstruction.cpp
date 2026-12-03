@@ -58,9 +58,8 @@ bool RegisterTable::is_tuple(unsigned id)
     if (name.find('_') != llvm::StringRef::npos) {
         llvm::SmallVector<llvm::StringRef, 8> parts;
         name.split(parts, '_');
-        const bool all_registers = std::all_of(parts.begin(), parts.end(), [&](llvm::StringRef part) {
-            return part == "PD" || find(part) != 0;
-        });
+        const bool all_registers = std::all_of(
+            parts.begin(), parts.end(), [&](llvm::StringRef part) { return part == "PD" || find(part) != 0; });
         if (all_registers) {
             return true;
         }
@@ -68,7 +67,8 @@ bool RegisterTable::is_tuple(unsigned id)
     static const char* const PREFIXES[] = { "G8p", "Gp", "VSRp", "ACC", "UACC", "WACC", "DMR" };
     for (const char* prefix : PREFIXES) {
         const size_t length = std::char_traits<char>::length(prefix);
-        if (name.starts_with(prefix) && name.size() > length && std::isdigit(static_cast<unsigned char>(name[length])) != 0) {
+        if (name.starts_with(prefix) && name.size() > length
+            && std::isdigit(static_cast<unsigned char>(name[length])) != 0) {
             return true;
         }
     }
@@ -100,7 +100,8 @@ const RegisterRef& RegisterTable::get(unsigned id)
     ref.is_zero = (m_triple.isAArch64() && (llvm_name == "XZR" || llvm_name == "WZR"))
         || (m_triple.isMIPS() && (llvm_name == "ZERO" || llvm_name == "ZERO_64"))
         || (m_triple.isRISCV() && llvm_name == "X0")
-        // x86 `eiz` and `riz` are the "no index register" placeholders that the disassembler shows in `lea esi, [esi + eiz]`.
+        // x86 `eiz` and `riz` are the "no index register" placeholders that the disassembler shows in `lea esi, [esi +
+        // eiz]`.
         || (m_triple.isX86() && (llvm_name == "EIZ" || llvm_name == "RIZ"));
     ref.width_bits = width_bits(id);
     return m_cache.emplace(id, std::move(ref)).first->second;
@@ -277,7 +278,8 @@ StructuredInstruction StructuredBuilder::build(
     out.is_predicable = desc.isPredicable();
 
     uint64_t target = 0;
-    if (analysis != nullptr && (out.is_branch || out.is_call) && analysis->evaluateBranch(inst, address, out.size, target)) {
+    if (analysis != nullptr && (out.is_branch || out.is_call)
+        && analysis->evaluateBranch(inst, address, out.size, target)) {
         out.has_branch_target = true;
         out.branch_target = target;
     }
@@ -306,8 +308,8 @@ StructuredInstruction StructuredBuilder::build(
             result.is_def = is_def && result.reg.valid();
             result.is_use = !is_def && result.reg.valid();
         } else if (operand.isImm()) {
-            const bool pc_relative = info != nullptr
-                && (info->OperandType == llvm::MCOI::OPERAND_PCREL || info->isBranchTarget());
+            const bool pc_relative
+                = info != nullptr && (info->OperandType == llvm::MCOI::OPERAND_PCREL || info->isBranchTarget());
             result.kind = pc_relative ? OperandKind::PcRelative : OperandKind::Immediate;
             result.imm = operand.getImm();
             result.is_use = true;
