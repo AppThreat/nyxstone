@@ -62,6 +62,10 @@ fn main() {
 
     // Export information to other crates
     println!("cargo:config_path={}", llvm_config_path.display()); // will be DEP_LLVM_CONFIG_PATH
+    println!(
+        "cargo:rustc-env=NYXSTONE_LLVM_MAJOR={}",
+        get_major_version(&llvm_config_path).unwrap_or_else(|_| "0".to_string())
+    );
     println!("cargo:libdir={}", libdir); // DEP_LLVM_LIBDIR
 
     let preferences = LinkingPreferences::init();
