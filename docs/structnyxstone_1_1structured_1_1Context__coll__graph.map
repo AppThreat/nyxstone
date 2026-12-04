@@ -1,0 +1,7 @@
+<map id="nyxstone::structured::Context" name="nyxstone::structured::Context">
+<area shape="rect" id="Node000001" title="What a per&#45;architecture decoder sees of the instruction." alt="" coords="95,108,251,148"/>
+<area shape="rect" id="Node000002" href="$classnyxstone_1_1structured_1_1RegisterTable.html" title="Builds RegisterRefs and caches them, so the family search and the printer run once per register." alt="" coords="5,5,161,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="111,54,158,106,154,110,107,58"/>
+<area shape="rect" id="Node000003" href="$structnyxstone_1_1structured_1_1StreamState.html" title="State that carries from one instruction of a run to the next." alt="" coords="185,5,341,45"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="239,57,192,110,188,106,235,54"/>
+</map>
