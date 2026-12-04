@@ -16,11 +16,7 @@
 #include <llvm/MC/MCInstrInfo.h>
 #include <llvm/MC/MCRegisterInfo.h>
 #include <llvm/MC/MCSubtargetInfo.h>
-#if LLVM_VERSION_MAJOR >= 16
 #include <llvm/TargetParser/Triple.h>
-#else
-#include <llvm/ADT/Triple.h>
-#endif
 #pragma GCC diagnostic pop
 
 #include <initializer_list>

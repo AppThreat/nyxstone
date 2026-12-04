@@ -58,7 +58,7 @@ This section provides instructions on how to get started with Nyxstone, covering
 
 ### Prerequisites
 
-Before building Nyxstone, ensure clang and LLVM are present on your system. **Nyxstone supports LLVM major versions 15-20.** Any minor/patch within those majors works; the build picks the newest LLVM it can find unless you pin one.
+Before building Nyxstone, ensure clang and LLVM are present on your system. **Nyxstone requires LLVM major version 23.** Any minor/patch within the major works; the build picks the LLVM it finds unless you pin one.
 
 The build resolves LLVM in this order:
 
@@ -66,7 +66,7 @@ The build resolves LLVM in this order:
 2. Known per-major install layouts probed newest-first: `/usr/lib/llvm-<N>` (Debian/Ubuntu), `/opt/homebrew/opt/llvm@<N>` (Homebrew on Apple Silicon), `/usr/local/opt/llvm@<N>` (Homebrew on x86 macOS), `/opt/brew/opt/llvm@<N>` (custom-prefix Homebrew on Linux).
 3. CMake's default `find_package(LLVM)` search.
 
-If the resolved version is outside 15-20 the configure step fails with a clear error.
+If the resolved version is not 23 the configure step fails with a clear error.
 
 #### Installation
 
@@ -83,21 +83,21 @@ If the resolved version is outside 15-20 the configure step fails with a clear e
 
 * **Homebrew (macOS / Linux)**
   ```bash
-  brew install llvm@20
-  export NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@20)"
+  brew install llvm@23
+  export NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@23)"
   ```
 
 * **From source**
 
-  On Windows, run these from a Visual Studio 2022 x64 command prompt and replace `~/lib/my-llvm-20` with a path of your choice.
+  On Windows, run these from a Visual Studio 2022 x64 command prompt and replace `~/lib/my-llvm-23` with a path of your choice.
 
   ```bash
   git clone -b release/20.x --single-branch https://github.com/llvm/llvm-project.git
   cd llvm-project
   cmake -S llvm -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_PARALLEL_LINK_JOBS=1
   cmake --build build
-  cmake --install build --prefix ~/lib/my-llvm-20
-  export NYXSTONE_LLVM_PREFIX=~/lib/my-llvm-20
+  cmake --install build --prefix ~/lib/my-llvm-23
+  export NYXSTONE_LLVM_PREFIX=~/lib/my-llvm-23
   ```
 
 You may also need any system libraries LLVM was built against. Check with `llvm-config --system-libs`; on Debian/Ubuntu this is typically `zlib1g-dev` and `libzstd-dev`.
@@ -289,7 +289,7 @@ The disassembly path is much simpler: an `MCDisassembler` and its `MCContext` ar
 
 * **Caching.** The version-independent target-info objects (`MCRegisterInfo`, `MCInstrInfo`, `MCSubtargetInfo`, `MCAsmInfo`), the instruction printer, and the `MCAsmBackend` are built once per `Nyxstone` instance and reused. The assembler's `MCContext` and the per-call streamer/parser are rebuilt on each call, because LLVM ties the context to the input source buffer.
 
-* **Version coupling.** Nyxstone uses MC headers that LLVM does not promise stable across major versions; the supported range (15-20) is covered by `#if LLVM_VERSION_MAJOR` guards in [src/nyxstone.cpp](src/nyxstone.cpp) and [src/ELFStreamerWrapper.h](src/ELFStreamerWrapper.h) — most notably the removal of `MCAsmLayout` in LLVM 19. The vendored LLVM-internal headers under [src/Target/](src/Target/) (`AArch64FixupKinds.h`, `AArch64MCExpr.h`, `ARMFixupKinds.h`) are tracked similarly, because LLVM does not install them.
+* **Version coupling.** Nyxstone uses MC headers and interfaces that LLVM does not promise stable across major versions (the MCFragment-centric `applyFixup`, the unified fragment classes, the reference-taking `MCContext`), so it is written against one major: LLVM 23. The vendored LLVM-internal headers under [src/Target/](src/Target/) (`AArch64FixupKinds.h`, `ARMFixupKinds.h`) hold fixup kinds that LLVM does not install.
 
 ## Benchmarks
 
@@ -328,13 +328,13 @@ Recent work:
 * [x] Support common data directives (`.byte`/`.word`/`.org`/`.nops`/`.align`/`.fill`/`.uleb128`/…) and the `ldr =const` literal pool.
 * [x] Raise explicit errors on input Nyxstone cannot represent (e.g. switching away from `.text`) instead of silently dropping bytes.
 * [x] Resolve the relocations LLVM defers to link time (AArch64 `adrp`) and run range/alignment validators for ARM Thumb / AArch64 fixup kinds LLVM mis-encodes.
-* [x] Support LLVM 15-20 with auto-selection of the newest installed version.
+* [x] Support LLVM 23.
 * [x] Report the relocations for references to user-named external symbols instead of rejecting them as undefined labels.
 * [x] Fix ARM Thumb IT-block state leak: the LLVM Thumb disassembler carries mutable ITSTATE across `getInstruction()` calls. Fixed by creating a fresh disassembler per call; performance impact minimal as the heavier `MCContext` stays cached.
 
 Still open:
 
-* [ ] Extend support to LLVM 21+ (each new major tends to shift the unstable MC headers Nyxstone depends on; LLVM 19 already required handling the removal of `MCAsmLayout`).
+* [ ] Follow the next LLVM major (each new major tends to shift the unstable MC interfaces Nyxstone depends on; LLVM 23 required handling the unified MCFragment and the reference-taking `MCContext`).
 
 ## License
 

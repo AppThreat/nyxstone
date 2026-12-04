@@ -23,17 +23,12 @@ if(LLVM-Wrapper_FIND_REQUIRED)
     list(APPEND FIND_ARGS "REQUIRED")
 endif()
 
-# Whitelist of supported major versions, ordered newest-first. Any minor/patch
-# within these majors is accepted (LLVMConfigVersion.cmake requires exact
-# major.minor matching, but we resolve the install before invoking
-# find_package, so a new 20.2 or 19.3 works without a repo change).
-#
-# LLVM 21 reworked the assembler interfaces nyxstone touches (MCFixup kinds,
-# evaluateAsRelocatable, MCValue symbol access, the fragment classes, and an
-# applyFixup that requires a real MCFragment); LLVM 22 merged the fragment
-# classes. The version guards in src/nyxstone.cpp and src/ELFStreamerWrapper.cpp
-# cover both shapes.
-set(ALLOWED_LLVM_MAJORS 23 22 21 20 19 18 17 16 15)
+# Nyxstone is written against the LLVM 23 MC interfaces (the reworked
+# applyFixup, the unified MCFragment, the reference-taking MCContext). Any
+# minor/patch within the major is accepted (LLVMConfigVersion.cmake requires
+# exact major.minor matching, but we resolve the install before invoking
+# find_package, so a new 23.2 works without a repo change).
+set(ALLOWED_LLVM_MAJORS 23)
 
 # When NYXSTONE_LLVM_PREFIX is set in CMakeLists.txt it pins CMAKE_PREFIX_PATH
 # and disables system search paths, so find_package will resolve to the

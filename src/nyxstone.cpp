@@ -5,34 +5,14 @@
 #include "Target/AArch64/MCTargetDesc/AArch64FixupKinds.h"
 #include "Target/ARM/MCTargetDesc/ARMFixupKinds.h"
 
-#include <llvm/Config/llvm-config.h>
-#if LLVM_VERSION_MAJOR < 21
-// In LLVM 21 the per-target AArch64MCExpr was replaced by the generic
-// MCSpecifierExpr (in <llvm/MC/MCExpr.h>); the vendored header only matches the
-// pre-21 class layout.
-#include "Target/AArch64/MCTargetDesc/AArch64MCExpr.h"
-#endif
-
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <llvm/BinaryFormat/ELF.h>
 #include <llvm/MC/MCAsmBackend.h>
-#if LLVM_VERSION_MAJOR < 19
-// MCAsmLayout was removed in LLVM 19; in 19+ the relaxation API takes
-// MCAssembler directly.
-#include <llvm/MC/MCAsmLayout.h>
-#endif
 #include <llvm/MC/MCAssembler.h>
 #include <llvm/MC/MCCodeEmitter.h>
 #include <llvm/MC/MCDisassembler/MCDisassembler.h>
 #include <llvm/MC/MCExpr.h>
-#if LLVM_VERSION_MAJOR < 21
-// In LLVM 21 the standalone header was removed; MCFixupKindInfo now lives in
-// MCAsmBackend.h (already included above).
-#include <llvm/MC/MCFixupKindInfo.h>
-// Likewise, the MCFragment classes moved into MCSection.h in LLVM 21.
-#include <llvm/MC/MCFragment.h>
-#endif
 #include <llvm/MC/MCInstPrinter.h>
 #include <llvm/MC/MCObjectFileInfo.h>
 #include <llvm/MC/MCObjectWriter.h>
@@ -100,24 +80,15 @@ tl::expected<std::unique_ptr<Nyxstone>, std::string> NyxstoneBuilder::build()
         return tl::unexpected("Invalid architecture / LLVM target triple");
     }
 
-    // LLVM 22 deprecated the triple-string overloads of these factory functions
-    // in favour of ones taking llvm::Triple directly, and LLVM 23 removed the
-    // string form. Older releases only have the string form; passing the right
-    // type selects a working overload everywhere.
-#if LLVM_VERSION_MAJOR >= 22
-    const llvm::Triple& triple_arg = triple;
-#else
-    const std::string triple_arg = triple.getTriple();
-#endif
 
     std::string lookup_target_error;
-    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple_arg, lookup_target_error);
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, lookup_target_error);
     if (target == nullptr) {
         return tl::unexpected(lookup_target_error);
     }
 
     // Init reusable llvm info objects
-    auto register_info = std::unique_ptr<llvm::MCRegisterInfo>(target->createMCRegInfo(triple_arg));
+    auto register_info = std::unique_ptr<llvm::MCRegisterInfo>(target->createMCRegInfo(triple));
     if (!register_info) {
         return tl::unexpected("Could not create LLVM object (= MCRegisterInfo )");
     }
@@ -128,7 +99,7 @@ tl::expected<std::unique_ptr<Nyxstone>, std::string> NyxstoneBuilder::build()
     // the instance.
     auto target_options = std::make_unique<llvm::MCTargetOptions>();
     auto assembler_info
-        = std::unique_ptr<llvm::MCAsmInfo>(target->createMCAsmInfo(*register_info, triple_arg, *target_options));
+        = std::unique_ptr<llvm::MCAsmInfo>(target->createMCAsmInfo(*register_info, triple, *target_options));
     if (!assembler_info) {
         return tl::unexpected("Could not create LLVM object (= MCAsmInfo )");
     }
@@ -139,7 +110,7 @@ tl::expected<std::unique_ptr<Nyxstone>, std::string> NyxstoneBuilder::build()
     }
 
     auto subtarget_info
-        = std::unique_ptr<llvm::MCSubtargetInfo>(target->createMCSubtargetInfo(triple_arg, m_cpu, m_features));
+        = std::unique_ptr<llvm::MCSubtargetInfo>(target->createMCSubtargetInfo(triple, m_cpu, m_features));
     if (!subtarget_info) {
         return tl::unexpected("Could not create LLVM object (= MCSubtargetInfo )");
     }
@@ -169,21 +140,10 @@ tl::expected<std::unique_ptr<Nyxstone>, std::string> NyxstoneBuilder::build()
         break;
     }
 
-    auto asm_backend = std::unique_ptr<llvm::MCAsmBackend>(
-        target->createMCAsmBackend(*subtarget_info, *register_info, *target_options));
-    if (!asm_backend) {
-        return tl::unexpected("Could not create LLVM object (= MCAsmBackend )");
-    }
-
-#if LLVM_VERSION_MAJOR >= 23
-    // LLVM 23 takes the info objects by reference and dropped the target
-    // options from the context.
+    // LLVM 23 takes the info objects by reference and carries no target
+    // options in the context.
     auto disasm_context
         = std::make_unique<llvm::MCContext>(triple, *assembler_info, *register_info, *subtarget_info, nullptr);
-#else
-    auto disasm_context = std::make_unique<llvm::MCContext>(
-        triple, assembler_info.get(), register_info.get(), subtarget_info.get(), nullptr, target_options.get());
-#endif
     // Validate at build time that the target can produce a disassembler, but
     // don't cache it, because it keeps mutable ITSTATE on ARM/Thumb that would
     // leak across disassemble() calls.
@@ -200,7 +160,7 @@ tl::expected<std::unique_ptr<Nyxstone>, std::string> NyxstoneBuilder::build()
     }
     return std::make_unique<Nyxstone>(std::move(triple), *target, std::move(target_options), std::move(register_info),
         std::move(assembler_info), std::move(instruction_info), std::move(subtarget_info),
-        std::move(instruction_printer), std::move(asm_backend), std::move(disasm_context));
+        std::move(instruction_printer), std::move(disasm_context));
 }
 
 namespace {
@@ -282,64 +242,6 @@ tl::expected<std::vector<StructuredInstruction>, std::string> Nyxstone::disassem
 }
 
 namespace {
-    // --- LLVM version-compatibility shims -----------------------------------
-    // LLVM 21 reworked several MC interfaces nyxstone reaches into directly:
-    //   * MCFixup::getTargetKind() was removed; getKind() now returns the raw
-    //     kind (target fixups included), which is what the vendored fixup kind
-    //     enums already hold (they count from FirstTargetFixupKind).
-    //   * MCExpr::evaluateAsRelocatable() dropped its trailing MCFixup*
-    //     argument and gained an MCAssembler* in its place.
-    //   * MCValue::getSymA()/getSymB() (returning MCSymbolRefExpr*) became
-    //     getAddSym()/getSubSym() (returning MCSymbol* directly).
-
-    inline unsigned fixup_kind(const llvm::MCFixup& fixup)
-    {
-#if LLVM_VERSION_MAJOR < 21
-        return fixup.getTargetKind();
-#else
-        return fixup.getKind();
-#endif
-    }
-
-    inline bool eval_relocatable(const llvm::MCExpr& expr, llvm::MCValue& value, const llvm::MCFixup& fixup,
-#if LLVM_VERSION_MAJOR >= 21
-        const llvm::MCAssembler& assembler
-#else
-        const llvm::MCAssembler& /*assembler*/
-#endif
-    )
-    {
-#if LLVM_VERSION_MAJOR < 21
-        return expr.evaluateAsRelocatable(value, nullptr, &fixup);
-#else
-        // The assembler carries the context needed to resolve relocation
-        // specifiers (e.g. an AArch64 `adr`/`adrp` modifier or a RISC-V
-        // `%pcrel_hi`).
-        (void)fixup;
-        return expr.evaluateAsRelocatable(value, &assembler);
-#endif
-    }
-
-    inline const llvm::MCSymbol* value_add_sym(const llvm::MCValue& value)
-    {
-#if LLVM_VERSION_MAJOR < 21
-        const auto* ref = value.getSymA();
-        return ref != nullptr ? &ref->getSymbol() : nullptr;
-#else
-        return value.getAddSym();
-#endif
-    }
-
-    inline const llvm::MCSymbol* value_sub_sym(const llvm::MCValue& value)
-    {
-#if LLVM_VERSION_MAJOR < 21
-        const auto* ref = value.getSymB();
-        return ref != nullptr ? &ref->getSymbol() : nullptr;
-#else
-        return value.getSubSym();
-#endif
-    }
-
     /// Validates an ARM Thumb fixup: range and alignment checks LLVM is missing
     /// for some kinds, producing wrong bytes instead of an error. Alignment
     /// and range checks operate on the runtime addresses (`address +
@@ -353,7 +255,7 @@ namespace {
             return;
         }
 
-        const auto kind = fixup_kind(fixup);
+        const auto kind = fixup.getKind();
         const uint64_t target_addr = address + target_offset;
         // Thumb PC-relative reference point for ADR/LDR (literal) and similar
         // fixups: `Align(instr_addr + 4, 4)`.
@@ -394,27 +296,19 @@ namespace {
     /// Validates an AArch64 ADR fixup: range check LLVM is missing.
     void validate_aarch64_fixup(const llvm::MCFixup& fixup, uint64_t target_offset, llvm::MCContext& context)
     {
-        if (fixup_kind(fixup) != llvm::AArch64::fixup_aarch64_pcrel_adr_imm21) {
+        if (fixup.getKind() != llvm::AArch64::fixup_aarch64_pcrel_adr_imm21) {
             return;
         }
         const llvm::MCExpr* value = fixup.getValue();
         if (value == nullptr) {
             return;
         }
-        // The relocation specifier ("modifier") wraps the symbol reference. In
-        // LLVM 21 this is a generic MCSpecifierExpr (MCExpr::Specifier); before
-        // that it was the target-specific AArch64MCExpr (MCExpr::Target).
-#if LLVM_VERSION_MAJOR < 21
-        if (value->getKind() != llvm::MCExpr::Target) {
-            return;
-        }
-        const llvm::MCExpr* sub_expr = llvm::cast<llvm::AArch64MCExpr>(value)->getSubExpr();
-#else
+        // The relocation specifier ("modifier") wraps the symbol reference as
+        // a generic MCSpecifierExpr (MCExpr::Specifier).
         if (value->getKind() != llvm::MCExpr::Specifier) {
             return;
         }
         const llvm::MCExpr* sub_expr = llvm::cast<llvm::MCSpecifierExpr>(value)->getSubExpr();
-#endif
         if (sub_expr == nullptr || sub_expr->getKind() != llvm::MCExpr::SymbolRef) {
             return;
         }
@@ -474,16 +368,16 @@ namespace {
             return false;
         }
         llvm::MCValue value;
-        if (!eval_relocatable(*fixup.getValue(), value, fixup, assembler)) {
+        if (!fixup.getValue()->evaluateAsRelocatable(value, &assembler)) {
             return false;
         }
-        const auto* sym_a = value_add_sym(value);
+        const auto* sym_a = value.getAddSym();
         if (sym_a == nullptr || sym_a->isDefined()) {
             return false;
         }
         // A defined `B`, f. i. `.` in `ext - .`, is fine: the writer turns the difference into a PC-relative
         // relocation.
-        const auto* sym_b = value_sub_sym(value);
+        const auto* sym_b = value.getSubSym();
         if (sym_b != nullptr && !sym_b->isDefined()) {
             return false;
         }
@@ -625,14 +519,7 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
 
     std::string extended_error;
 
-#if LLVM_VERSION_MAJOR >= 23
-    // See the matching guard in NyxstoneBuilder::build for the LLVM 23 shape.
     llvm::MCContext context(triple, *assembler_info, *register_info, *subtarget_info, &source_manager);
-#else
-    llvm::MCContext context(
-        triple, assembler_info.get(), register_info.get(), subtarget_info.get(), &source_manager,
-        target_options.get());
-#endif
     context.setDiagnosticHandler(
         [&extended_error](const llvm::SMDiagnostic& SMD, bool /*IsInlineAsm*/, const llvm::SourceMgr& /*SrcMgr*/,
             std::vector<const llvm::MDNode*> const& /*LocInfos*/) {
@@ -668,16 +555,6 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     if (!assembler_backend) {
         return tl::unexpected("Could not create LLVM object (= MCAsmBackend )");
     }
-#if LLVM_VERSION_MAJOR < 21
-    // The cached, MCContext-independent backend is reused for the post-layout
-    // adrp re-application below; the streamer owns its own per-call backend
-    // (LLVM requires unique_ptr ownership) for the layout itself. In LLVM 21
-    // and later applyFixup is tied to a real MCFragment and can no longer be
-    // driven standalone, so the adrp immediate is encoded directly there and
-    // no cached backend is needed.
-    auto* backend = asm_backend.get();
-#endif
-
     // The full ELF object is written into this throwaway buffer by finish(); we
     // extract `.text` ourselves via MCAssembler::writeSectionData afterwards.
     llvm::SmallVector<char, 128> object_buffer;
@@ -701,14 +578,8 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     if (!parser) {
         return tl::unexpected("Could not create LLVM object (= MCAsmParser )");
     }
-#if LLVM_VERSION_MAJOR >= 23
-    // LLVM 23 dropped the target options from the target parser factory.
     auto target_parser
         = std::unique_ptr<llvm::MCTargetAsmParser>(target.createMCAsmParser(*subtarget_info, *parser, *instruction_info));
-#else
-    auto target_parser = std::unique_ptr<llvm::MCTargetAsmParser>(
-        target.createMCAsmParser(*subtarget_info, *parser, *instruction_info, *target_options));
-#endif
     if (!target_parser) {
         return tl::unexpected("Could not create LLVM object (= MCTargetAsmParser )");
     }
@@ -719,12 +590,7 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     // labels can be anchored (MCSymbol::isDefined() must hold during parsing).
     // LLVM lays the section out from offset 0; the runtime `address` is applied
     // only to the label offsets here and to the address-sensitive fixups below.
-#if LLVM_VERSION_MAJOR >= 23
-    // LLVM 23 dropped the NoExecStack parameter.
     streamer->initSections(parser->getTargetParser().getSTI());
-#else
-    streamer->initSections(false, parser->getTargetParser().getSTI());
-#endif
     auto* current_section = streamer->getCurrentSectionOnly();
     if (current_section == nullptr) {
         return tl::unexpected("Could not set up the .text section.");
@@ -760,24 +626,11 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     }
 
     auto& assembler = streamer->getAssembler();
-#if LLVM_VERSION_MAJOR < 19
-    // MCAsmLayout was removed in LLVM 19; before that the offset/section-data
-    // queries live on the layout rather than directly on the assembler.
-    llvm::MCAsmLayout layout(assembler);
-#endif
     auto symbol_offset = [&](const llvm::MCSymbol& symbol) -> uint64_t {
-#if LLVM_VERSION_MAJOR < 19
-        return layout.getSymbolOffset(symbol);
-#else
         return assembler.getSymbolOffset(symbol);
-#endif
     };
     auto fragment_offset = [&](const llvm::MCFragment& fragment) -> uint64_t {
-#if LLVM_VERSION_MAJOR < 19
-        return layout.getFragmentOffset(&fragment);
-#else
         return assembler.getFragmentOffset(fragment);
-#endif
     };
 
     // Resolves a fixup's value expression to a section-relative offset
@@ -785,17 +638,17 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     auto target_section_offset = [&](const llvm::MCFixup& fixup, int64_t& out) -> bool {
         const llvm::MCExpr* expr = fixup.getValue();
         llvm::MCValue value;
-        if (expr == nullptr || !eval_relocatable(*expr, value, fixup, assembler)) {
+        if (expr == nullptr || !expr->evaluateAsRelocatable(value, &assembler)) {
             return false;
         }
         int64_t result = value.getConstant();
-        if (const auto* sym_a = value_add_sym(value)) {
+        if (const auto* sym_a = value.getAddSym()) {
             if (!sym_a->isDefined()) {
                 return false;
             }
             result += static_cast<int64_t>(symbol_offset(*sym_a));
         }
-        if (const auto* sym_b = value_sub_sym(value)) {
+        if (const auto* sym_b = value.getSubSym()) {
             if (!sym_b->isDefined()) {
                 return false;
             }
@@ -841,19 +694,13 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
             // so resolve it here against the runtime base. (Thumb's Align(PC,4)
             // sensitivity is handled by the bkpt prepend, which makes LLVM's
             // layout-time computation correct, so it needs nothing here.)
-            if (triple.isAArch64() && fixup_kind(fixup) == llvm::AArch64::fixup_aarch64_pcrel_adrp_imm21) {
+            if (triple.isAArch64() && fixup.getKind() == llvm::AArch64::fixup_aarch64_pcrel_adrp_imm21) {
                 constexpr uint64_t ADRP_PAGE_SIZE { 0x1000 };
                 const uint64_t local_addr = effective_base + fixup_offset;
                 const uint64_t target_addr = effective_base + static_cast<uint64_t>(target_offset);
                 const uint64_t value = (target_addr & ~(ADRP_PAGE_SIZE - 1)) - (local_addr & ~(ADRP_PAGE_SIZE - 1));
-#if LLVM_VERSION_MAJOR < 21
-                llvm::MCValue mc_value;
-                eval_relocatable(*fixup.getValue(), mc_value, fixup, assembler);
-                backend->applyFixup(
-                    assembler, fixup, mc_value, region_contents, value, /*IsResolved=*/true, subtarget_info.get());
-#else
-                // LLVM 21's applyFixup is tied to the fragment the fixup lives
-                // in and cannot be driven with a bare byte array: for a
+                // applyFixup is tied to the fragment the fixup lives in and
+                // cannot be driven with a bare byte array: for a
                 // symbol-bearing ADRP fixup it routes through the ELF object
                 // writer and rejects the bare symbol ("invalid symbol kind for
                 // ADRP relocation") instead of writing the immediate. Since
@@ -876,9 +723,7 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
                     region_contents[fix_at + 2] = static_cast<char>((insn >> 16U) & 0xffU);
                     region_contents[fix_at + 3] = static_cast<char>((insn >> 24U) & 0xffU);
                 }
-#endif
             }
-#if LLVM_VERSION_MAJOR >= 23
             // LLVM 23 defers the fixups that resolve to a relocation against a
             // defined symbol of the same section: a PC-relative branch arrives
             // as a generic FK_Data fixup with the PCRel flag set, and an
@@ -889,7 +734,7 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
             // has to carry the resolved value here. Where LLVM did bake the
             // value already, this writes the same bytes again.
             {
-                const unsigned kind = fixup_kind(fixup);
+                const unsigned kind = fixup.getKind();
                 size_t width = 0;
                 if (kind == static_cast<unsigned>(llvm::FK_Data_1)) {
                     width = 1;
@@ -920,7 +765,6 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
                     }
                 }
             }
-#endif
             if (!extended_error.empty()) {
                 return;
             }
@@ -929,30 +773,11 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
 
     for (llvm::MCFragment& fragment : *text_section) {
         const uint64_t frag_offset = fragment_offset(fragment);
-#if LLVM_VERSION_MAJOR < 22
-        llvm::MutableArrayRef<char> contents;
-        // ArrayRef is constructible from both the pre-21 SmallVectorImpl& and
-        // the LLVM 21 MutableArrayRef returned by getFixups().
-        llvm::ArrayRef<llvm::MCFixup> fixups;
-        if (fragment.getKind() == llvm::MCFragment::FT_Data) {
-            auto& data_fragment = llvm::cast<llvm::MCDataFragment>(fragment);
-            contents = data_fragment.getContents();
-            fixups = data_fragment.getFixups();
-        } else if (fragment.getKind() == llvm::MCFragment::FT_Relaxable) {
-            auto& relaxable_fragment = llvm::cast<llvm::MCRelaxableFragment>(fragment);
-            contents = relaxable_fragment.getContents();
-            fixups = relaxable_fragment.getFixups();
-        } else {
-            continue;
-        }
-        process_region(contents, fixups, frag_offset, 0);
-#else
         // LLVM 22 merged the per-kind fragment classes into a single
         // MCFragment with a fixed part plus an optional variable tail;
         // relaxable instructions (and their fixups) live in the tail.
         process_region(fragment.getContents(), fragment.getFixups(), frag_offset, 0);
         process_region(fragment.getVarContents(), fragment.getVarFixups(), frag_offset, fragment.getFixedSize());
-#endif
         if (!extended_error.empty()) {
             break;
         }
@@ -977,11 +802,7 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     // address-sensitive ones above).
     llvm::SmallVector<char, 128> text_bytes;
     llvm::raw_svector_ostream text_stream(text_bytes);
-#if LLVM_VERSION_MAJOR < 19
-    assembler.writeSectionData(text_stream, text_section, layout);
-#else
     assembler.writeSectionData(text_stream, text_section);
-#endif
     bytes.assign(text_bytes.begin(), text_bytes.end());
 
     // Replace the tentative per-instruction bytes captured during emission with
@@ -1010,15 +831,6 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
             if (curr_insn >= instructions->size()) {
                 break;
             }
-#if LLVM_VERSION_MAJOR < 22
-            if (fragment.getKind() == llvm::MCFragment::FT_Data) {
-                fill_fixed(curr_insn, llvm::cast<llvm::MCDataFragment>(fragment).getContents());
-            } else if (fragment.getKind() == llvm::MCFragment::FT_Relaxable) {
-                const llvm::ArrayRef<char> contents = llvm::cast<llvm::MCRelaxableFragment>(fragment).getContents();
-                instructions->at(curr_insn).bytes.assign(contents.begin(), contents.end());
-                curr_insn++;
-            }
-#else
             // Only the two fragment kinds that instructions are recorded into
             // carry them: data directives and non-relaxable instructions share
             // the fixed part, one relaxable instruction sits in the variable
@@ -1034,7 +846,6 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
                 instructions->at(curr_insn).bytes.assign(var.begin(), var.end());
                 curr_insn++;
             }
-#endif
         }
     }
 

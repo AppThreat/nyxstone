@@ -9,7 +9,6 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <llvm/BinaryFormat/ELF.h>
-#include <llvm/MC/MCAsmBackend.h>
 #include <llvm/MC/MCAsmInfo.h>
 #include <llvm/MC/MCContext.h>
 #include <llvm/MC/MCDisassembler/MCDisassembler.h>
@@ -115,7 +114,7 @@ public:
         std::unique_ptr<llvm::MCTargetOptions>&& target_options,
         std::unique_ptr<llvm::MCRegisterInfo>&& register_info, std::unique_ptr<llvm::MCAsmInfo>&& assembler_info,
         std::unique_ptr<llvm::MCInstrInfo>&& instruction_info, std::unique_ptr<llvm::MCSubtargetInfo>&& subtarget_info,
-        std::unique_ptr<llvm::MCInstPrinter>&& instruction_printer, std::unique_ptr<llvm::MCAsmBackend>&& asm_backend,
+        std::unique_ptr<llvm::MCInstPrinter>&& instruction_printer,
         std::unique_ptr<llvm::MCContext>&& disasm_context) noexcept
         : triple(std::move(triple))
         , target(target)
@@ -125,7 +124,6 @@ public:
         , instruction_info(std::move(instruction_info))
         , subtarget_info(std::move(subtarget_info))
         , instruction_printer(std::move(instruction_printer))
-        , asm_backend(std::move(asm_backend))
         , disasm_context(std::move(disasm_context))
     {
     }
@@ -241,9 +239,6 @@ private:
     std::unique_ptr<llvm::MCInstrInfo> instruction_info;
     std::unique_ptr<llvm::MCSubtargetInfo> subtarget_info;
     std::unique_ptr<llvm::MCInstPrinter> instruction_printer;
-    // MCAsmBackend has no MCContext dependency, so it is cached on the
-    // Nyxstone instance and reused across `assemble()` calls.
-    std::unique_ptr<llvm::MCAsmBackend> asm_backend;
     // The disassembler doesn't define symbols/sections, so its MCContext can be
     // cached. Declared after the *_info members because MCContext borrows
     // references to them. The MCDisassembler itself is NOT cached: it carries

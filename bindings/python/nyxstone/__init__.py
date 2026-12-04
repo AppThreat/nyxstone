@@ -3,7 +3,7 @@ from enum import IntEnum
 
 from ._version import __version__
 
-#: The LLVM version that the compiled module is linked with, f. i. "20.1.8".
+#: The LLVM version that the compiled module is linked with, f. i. "23.1.6".
 llvm_version: str = nyxstone_cpp.llvm_version
 
 

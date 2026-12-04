@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "appthreat-nyxstone"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python bindings for the nyxstone assembler and disassembler, with structured disassembly. A fork by AppThreat."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,7 +36,7 @@ Issues = "https://github.com/AppThreat/nyxstone/issues"
 Upstream = "https://github.com/emproof-com/nyxstone"
 
 # ---------------------------------------------------------------------------------------------
-# Wheels with LLVM 20 linked statically; .github/workflows/wheels.yml builds them.
+# Wheels with LLVM 23 linked statically; .github/workflows/wheels.yml builds them.
 #
 # Run from the repository root, not from this directory: the extension sources are symlinks to
 # ../../src, and cibuildwheel copies the current directory into the Linux containers.
@@ -57,7 +57,7 @@ skip = "*-win32 *-manylinux_i686 *-musllinux_i686"
 build-verbosity = 1
 test-command = "python {package}/tests/smoke.py && python {package}/tests/test.py && python {package}/tests/test_binding.py && python {package}/tests/test_structured.py && python {package}/tests/test_architectures.py"
 
-# ----- Linux: manylinux_2_28 with LLVM 20 built from source (ci/build-llvm.sh) -----------------
+# ----- Linux: manylinux_2_28 with LLVM 23 built from source (ci/build-llvm.sh) -----------------
 [tool.cibuildwheel.linux]
 before-all = "sh {package}/ci/install-llvm-linux.sh"
 environment = { NYXSTONE_LLVM_PREFIX = "/opt/llvm" }
@@ -67,26 +67,26 @@ musllinux-x86_64-image = "musllinux_1_2"
 musllinux-aarch64-image = "musllinux_1_2"
 # default: auditwheel repair -w {dest_dir} {wheel}. It must end with a manylinux_2_28 tag and bundle nothing.
 
-# ----- Linux: musllinux_1_2 with the llvm20-static package of Alpine ---------------------------
+# ----- Linux: musllinux_1_2 with the llvm23-static package of Alpine ---------------------------
 [[tool.cibuildwheel.overrides]]
 select = "*-musllinux*"
 before-all = "sh {package}/ci/install-llvm-musllinux.sh"
-environment = { NYXSTONE_LLVM_PREFIX = "/usr/lib/llvm20", NYXSTONE_STATIC_SYSTEM_LIBS = "1", NYXSTONE_STATIC_LIBCXX = "1" }
+environment = { NYXSTONE_LLVM_PREFIX = "/usr/lib/llvm23", NYXSTONE_STATIC_SYSTEM_LIBS = "1", NYXSTONE_STATIC_LIBCXX = "1" }
 
 # ----- macOS -------------------------------------------------------------------------------------
-# LLVM 20 is built from source for the deployment target of the wheel (ci/build-llvm.sh).
+# LLVM 23 is built from source for the deployment target of the wheel (ci/build-llvm.sh).
 # arm64: macOS 11, the first release for Apple silicon. x86_64: macOS 10.15.
 [tool.cibuildwheel.macos]
 before-all = "sh {package}/ci/install-llvm-macos.sh"
-environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", NYXSTONE_OSX_ARCH = "arm64", NYXSTONE_LLVM_PREFIX = "$HOME/llvm20" }
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", NYXSTONE_OSX_ARCH = "arm64", NYXSTONE_LLVM_PREFIX = "$HOME/llvm23" }
 # default: delocate-wheel. It fails the build when the module links a non-system dylib or when the
 # module targets a newer macOS than the wheel tag.
 
 [[tool.cibuildwheel.overrides]]
 select = "*-macosx_x86_64"
-environment = { MACOSX_DEPLOYMENT_TARGET = "10.15", NYXSTONE_OSX_ARCH = "x86_64", NYXSTONE_LLVM_PREFIX = "$HOME/llvm20" }
+environment = { MACOSX_DEPLOYMENT_TARGET = "10.15", NYXSTONE_OSX_ARCH = "x86_64", NYXSTONE_LLVM_PREFIX = "$HOME/llvm23" }
 
-# ----- Windows: LLVM 20.1.8 built from source with MSVC and the DLL runtime (ci/build-llvm.sh) ---
+# ----- Windows: LLVM 23.1.6 built from source with MSVC and the DLL runtime (ci/build-llvm.sh) ---
 [tool.cibuildwheel.windows]
 before-all = "powershell -ExecutionPolicy Bypass -File {package}/ci/install-llvm-windows.ps1"
 # Forward slashes: cibuildwheel parses the value like a shell and drops backslashes ("C:\\llvm"

@@ -11,14 +11,18 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       working-dir: ./bindings/python
-      NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-15/"
+      NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-23/"
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Packages
       run: |
         sudo apt-get update
-        sudo apt-get install zlib1g-dev libzstd-dev llvm-15 llvm-15-dev
+        sudo apt-get install zlib1g-dev libzstd-dev
+        wget https://apt.llvm.org/llvm.sh
+        chmod +x llvm.sh
+        sudo ./llvm.sh 23
+        sudo apt-get install -y llvm-23-dev
     - name: Build
       run: pip install .
       working-directory: ${{ env.working-dir }}

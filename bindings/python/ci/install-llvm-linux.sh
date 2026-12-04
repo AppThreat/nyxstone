@@ -1,7 +1,7 @@
 #!/bin/sh
-# Provides the static LLVM 20 libraries for the manylinux wheels, inside the manylinux container.
+# Provides the static LLVM 23 libraries for the manylinux wheels, inside the manylinux container.
 #
-# The official binary archives of LLVM 20 are ThinLTO bitcode and cannot be linked here, so build-llvm.sh builds the
+# The source build keeps the module free of the system libraries the official binary archives pull in, so build-llvm.sh builds the
 # libraries from the official source archive. A finished build is kept in $NYXSTONE_LLVM_CACHE (default /llvm-cache,
 # which a CI job or a local run can mount from the host), so only the first wheel build per architecture pays for it.
 #
@@ -12,7 +12,7 @@ set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-# cmake and ninja from PyPI: the cmake of the manylinux_2_28 image is older than LLVM 20 wants.
+# cmake and ninja from PyPI: the cmake of the manylinux_2_28 image is older than LLVM 23 wants.
 PYBIN=/opt/python/cp312-cp312/bin
 "${PYBIN}/python" -m pip install --quiet cmake==4.5.1 ninja==1.13.2
 PATH="${PYBIN}:${PATH}"

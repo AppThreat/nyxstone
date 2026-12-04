@@ -19,16 +19,9 @@ namespace {
     std::vector<unsigned> implicit_registers(const llvm::MCInstrDesc& desc, bool uses)
     {
         std::vector<unsigned> result;
-#if LLVM_VERSION_MAJOR >= 16
         for (const llvm::MCPhysReg reg : uses ? desc.implicit_uses() : desc.implicit_defs()) {
             result.push_back(reg);
         }
-#else
-        const llvm::MCPhysReg* list = uses ? desc.getImplicitUses() : desc.getImplicitDefs();
-        for (; list != nullptr && *list != 0; ++list) {
-            result.push_back(*list);
-        }
-#endif
         return result;
     }
 
