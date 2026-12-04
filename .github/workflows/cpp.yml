@@ -6,8 +6,10 @@ on:
   pull_request:
     branches: [ "main" ]
 
-env:
-  CARGO_TERM_COLOR: always
+# A newer push to the same ref replaces the previous run of that ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux-llvm-15:
@@ -15,7 +17,7 @@ jobs:
     env:
       NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-15/"
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Packages
       run: |
         sudo apt-get update
@@ -41,86 +43,29 @@ jobs:
         ./nyxstone "mov rax, rbx"
         ./nyxstone "jmp label" --labels "label=0x1000"
 
-  mac-llvm-15:
-    runs-on: macos-latest
+  # Hosted macOS arm64 runners are scarce, and a push used to start one job per LLVM version,
+  # more than the pool serves, so most jobs failed after about 25 minutes with "not acquired by
+  # Runner of type hosted". One job per workflow builds and tests the four versions in sequence,
+  # so CI holds a single arm64 runner per ref. The run-level concurrency above keeps one run per
+  # ref, which is all the queueing this job needs: a job-level lane shared by the two workflows
+  # starved both of its members on a live run, while jobs without one acquired runners in the
+  # same minutes.
+  macos:
+    runs-on: macos-15
     steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@15
-    - name: Build
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Build and test with every supported LLVM
       run: |
-        mkdir build
-        cd build
-        NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@15)" cmake ..
-        make
-    - name: Test
-      working-directory: build/
-      run: make test
-    - name: cli
-      working-directory: build/
-      run: |
-        ./nyxstone "mov rax, rbx"
-        ./nyxstone "jmp label" --labels "label=0x1000"
-
-  mac-llvm-16:
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@16
-    - name: Build
-      run: |
-        mkdir build
-        cd build
-        NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@16)" cmake ..
-        make
-    - name: Test
-      working-directory: build/
-      run: make test
-    - name: cli
-      working-directory: build/
-      run: |
-        ./nyxstone "mov rax, rbx"
-        ./nyxstone "jmp label" --labels "label=0x1000"
-
-  mac-llvm-17:
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@17
-    - name: Build
-      run: |
-        mkdir build
-        cd build
-        NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@17)" cmake ..
-        make
-    - name: Test
-      working-directory: build/
-      run: make test
-    - name: cli
-      working-directory: build/
-      run: |
-        ./nyxstone "mov rax, rbx"
-        ./nyxstone "jmp label" --labels "label=0x1000"
-
-  mac-llvm-18:
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@18
-    - name: Build
-      run: |
-        mkdir build
-        cd build
-        NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@18)" cmake ..
-        make
-    - name: Test
-      working-directory: build/
-      run: make test
-    - name: cli
-      working-directory: build/
-      run: |
-        ./nyxstone "mov rax, rbx"
-        ./nyxstone "jmp label" --labels "label=0x1000"
+        for version in 15 16 17 18; do
+          echo "::group::LLVM $version"
+          brew install "llvm@$version"
+          mkdir -p "build/$version"
+          cd "build/$version"
+          NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@$version)" cmake ../..
+          make
+          make test
+          ./nyxstone "mov rax, rbx"
+          ./nyxstone "jmp label" --labels "label=0x1000"
+          cd ../..
+          echo "::endgroup::"
+        done
