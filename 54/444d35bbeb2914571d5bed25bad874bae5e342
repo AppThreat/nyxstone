@@ -1,0 +1,24 @@
+bindings/python/tests/test_structured.py
+  h_6a4cc5cdf68def 636-637,640-644,665-667,693-706
+include/nyxstone_structured.h
+  h_6a4cc5cdf68def 110-114
+src/StructuredAArch64.cpp
+  h_6a4cc5cdf68def 159-163
+src/StructuredInstruction.cpp
+  h_6a4cc5cdf68def 169-170,172-178
+src/StructuredRISCV.cpp
+  h_6a4cc5cdf68def 92-94,111,114-116
+src/StructuredX86.cpp
+  h_6a4cc5cdf68def 174-197,281-283,290-291,293,362-363
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "54444d35bbeb2914571d5bed25bad874bae5e342",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
