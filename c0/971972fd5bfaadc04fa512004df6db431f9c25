@@ -1,0 +1,24 @@
+.github/workflows/wheels.yml
+  h_6a4cc5cdf68def 8,13-14,16-20,31-32,34-41,52-80,83,222,225-227,261,278
+bindings/python/README.md
+  h_6a4cc5cdf68def 50-53
+bindings/python/ci/build-llvm.sh
+  h_6a4cc5cdf68def 18-22,138-139,141-146
+bindings/python/ci/install-llvm-linux.sh
+  h_6a4cc5cdf68def 17
+bindings/python/nyxstone/_version.py
+  h_6a4cc5cdf68def 2
+bindings/python/setup.py
+  h_6a4cc5cdf68def 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c0971972fd5bfaadc04fa512004df6db431f9c25",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
