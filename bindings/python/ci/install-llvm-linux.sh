@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # cmake and ninja from PyPI: the cmake of the manylinux_2_28 image is older than LLVM 20 wants.
 PYBIN=/opt/python/cp312-cp312/bin
-"${PYBIN}/python" -m pip install --quiet cmake ninja
+"${PYBIN}/python" -m pip install --quiet cmake==4.5.1 ninja==1.13.2
 PATH="${PYBIN}:${PATH}"
 export PATH
 

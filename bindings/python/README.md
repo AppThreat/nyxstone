@@ -47,8 +47,10 @@ nyxstone.llvm_version  # '20.1.8'
 
 Wheels are the only distribution: no source distribution is published. To build one yourself you need a C++17 compiler,
 nanobind, and LLVM with a major version in **15-20** that has its static libraries. `setup.py` finds LLVM by running
-`$NYXSTONE_LLVM_PREFIX/bin/llvm-config`, or `llvm-config` on `$PATH`. Where there is no `llvm-config` (the official
-Windows archive), set `NYXSTONE_LLVM_PREFIX` to a directory with `include/` and `lib/`.
+`$NYXSTONE_LLVM_PREFIX/bin/llvm-config`, or `llvm-config` on `$PATH`. Where there is no `llvm-config` (the libraries
+that `ci/build-llvm.sh` builds), set `NYXSTONE_LLVM_PREFIX` to a directory with `include/` and `lib/`. The official LLVM
+20 release archives cannot be linked: the Linux and macOS ones hold LTO bitcode, and the Windows one mixes two C
+runtimes. `ci/build-llvm.sh` builds the libraries from the LLVM sources instead.
 
 The extension sources are symlinks into the top of the repository, so build from the repository root:
 

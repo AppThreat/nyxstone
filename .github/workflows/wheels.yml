@@ -5,16 +5,19 @@
 # bindings/python/ci/.
 #
 # Jobs:
+#   version       checks that pyproject.toml, nyxstone/_version.py and, for a tag, the tag name agree
 #   wheels        builds CPython 3.10 and 3.11 wheels and one abi3 wheel (CPython 3.12 and later) per platform
 #   test-wheels   installs each wheel into a clean environment of every supported CPython and runs the tests
 #   publish       uploads to PyPI with trusted publishing, only for a v* tag
 #
-# A run started by hand (workflow_dispatch) or by a pull request builds and tests everything and publishes nothing.
+# A run started by hand (workflow_dispatch), by a pull request or by a push to main builds and tests everything and
+# publishes nothing.
 #
-# The glibc Linux and macOS wheels need LLVM libraries that are built from source (bindings/python/ci/build-llvm.sh,
-# about half an hour on a four-core runner). Runs for pull requests and by hand keep the result in a cache keyed by the
-# scripts. A run for a tag does not read or write the cache, so a published wheel never contains libraries from a
-# cache: they are built from the pinned source archive in the same run.
+# The manylinux, macOS and Windows wheels need LLVM libraries that are built from source
+# (bindings/python/ci/build-llvm.sh), which takes far longer than building the wheels. Runs for pull requests, pushes
+# to main and runs by hand keep the result in a cache keyed by the scripts. A run for a tag does not read or write the
+# cache, so a published wheel never contains libraries from a cache: they are built from the pinned source archive in
+# the same run.
 name: wheels
 
 on:
@@ -25,7 +28,17 @@ on:
       - "bindings/python/**"
       - "src/**"
       - "include/**"
+      - "vendor/**"
+  # A push to main builds and tests like a pull request and fills the LLVM cache, which pull requests can then read.
   push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/wheels.yml"
+      - "bindings/python/**"
+      - "src/**"
+      - "include/**"
+      - "vendor/**"
     tags:
       - "v*"
 
@@ -36,8 +49,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The version check runs first, so that a tag with the wrong name fails in seconds and not after the build matrix.
+  version:
+    name: check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare pyproject.toml, _version.py and the tag
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' bindings/python/pyproject.toml | head -1)"
+          module_version="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' bindings/python/nyxstone/_version.py)"
+          echo "pyproject.toml $version, _version.py $module_version"
+          if [ -z "$version" ] || [ "$version" != "$module_version" ]; then
+            echo "pyproject.toml and nyxstone/_version.py disagree" >&2
+            exit 1
+          fi
+          if [ "$REF_TYPE" = tag ] && [ "$TAG" != "v$version" ]; then
+            echo "tag $TAG does not name version $version" >&2
+            exit 1
+          fi
+
   wheels:
     name: build ${{ matrix.name }}
+    needs: version
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     permissions:
@@ -176,9 +219,12 @@ jobs:
 
       # The tests are copied out of the source tree, so that `import nyxstone` finds the installed wheel and not
       # the package without its compiled module in bindings/python.
+      # pyproject.toml goes next to them, where test_binding.py looks for it to compare the versions.
       - name: Copy the tests
         shell: bash
-        run: cp -r bindings/python/tests "$RUNNER_TEMP/tests"
+        run: |
+          cp -r bindings/python/tests "$RUNNER_TEMP/tests"
+          cp bindings/python/pyproject.toml "$RUNNER_TEMP/pyproject.toml"
 
       - name: Test in a clean environment
         if: "!contains(matrix.artifact, 'musllinux')"
@@ -212,6 +258,7 @@ jobs:
           docker run --rm \
             --volume "$PWD/wheelhouse:/wheelhouse:ro" \
             --volume "$RUNNER_TEMP/tests:/tests:ro" \
+            --volume "$RUNNER_TEMP/pyproject.toml:/pyproject.toml:ro" \
             "python:${PYTHON_VERSION}-alpine" \
             sh -ec '
               python -m venv /venv
@@ -228,7 +275,7 @@ jobs:
 
   publish:
     name: publish to PyPI
-    needs: [wheels, test-wheels]
+    needs: [version, wheels, test-wheels]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -237,20 +284,6 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check that the tag names the package version
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' bindings/python/pyproject.toml | head -1)"
-          module_version="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' bindings/python/nyxstone/_version.py)"
-          if [ "$TAG" != "v$version" ] || [ "$version" != "$module_version" ]; then
-            echo "tag $TAG, pyproject.toml $version, _version.py $module_version" >&2
-            exit 1
-          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-*

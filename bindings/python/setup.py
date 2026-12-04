@@ -12,7 +12,7 @@ from setuptools import Extension
 
 LLVM_PREFIX_NAME = "NYXSTONE_LLVM_PREFIX"
 
-# Fallback for LLVM installs without llvm-config (for example the official Windows release archive).
+# Fallback for LLVM installs without llvm-config (for example the libraries that ci/build-llvm.sh builds).
 # All three are optional when NYXSTONE_LLVM_PREFIX points at a directory with include/ and lib/.
 LLVM_INCLUDE_DIR_NAME = "NYXSTONE_LLVM_INCLUDE_DIR"
 LLVM_LIB_DIR_NAME = "NYXSTONE_LLVM_LIB_DIR"

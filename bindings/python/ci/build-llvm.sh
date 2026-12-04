@@ -15,10 +15,11 @@
 #
 # What it builds: only the libraries the binding needs (the MC layer, and the Desc, Info, AsmParser, Disassembler and
 # CodeGen libraries of every target; nyxstone registers every target's assembly printer, which lives in CodeGen),
-# without zlib, zstd, libxml2 and terminfo, so the module depends on no system library beyond libc and libm. The sources are the official llvm-project-20.1.8.src.tar.xz, whose SHA-256 is pinned below. It
-# equals the digest GitHub publishes for the release asset, and the archive's GPG signature (llvm-project-20.1.8.src.tar.xz.sig,
-# made by Tom Stellard, key 474E22316ABF4785A88C6E8EA2C794A986419D8A from https://releases.llvm.org/release-keys.asc)
-# was checked against it.
+# without zlib, zstd, libxml2 and terminfo, so the module depends only on the C and C++ runtimes and, on Linux, on libm,
+# libpthread, libdl and librt, which are part of glibc. The sources are the official llvm-project-20.1.8.src.tar.xz,
+# whose SHA-256 is pinned below. It equals the digest GitHub publishes for the release asset, and the archive's GPG
+# signature (llvm-project-20.1.8.src.tar.xz.sig, made by Tom Stellard, key 474E22316ABF4785A88C6E8EA2C794A986419D8A
+# from https://releases.llvm.org/release-keys.asc) was checked against it.
 #
 # Environment:
 #   NYXSTONE_LLVM_PREFIX  install prefix (required): include/ and lib/ end up here
@@ -134,9 +135,15 @@ cmake -S "${SRC}/llvm" -B "${BUILD}" -G Ninja \
 
 # The libraries to build: the MC layer and its base libraries, and for every target its Desc, Info, AsmParser,
 # Disassembler, Utils and CodeGen libraries. Ninja builds what they depend on (and the table generator).
+# sed -E and grep -E only, so that the BSD tools of macOS, GNU sed and busybox read the patterns the same way. Under
+# set -e an empty match would end the script without a message, hence "|| true" and the check below.
 TARGET_LIBS="$(ninja -C "${BUILD}" -t targets all |
-    sed -n 's/^\(lib\/\(lib\)\{0,1\}LLVM[A-Za-z0-9_]*\.\(a\|lib\)\): .*/\1/p' |
-    grep -E '^lib/(lib)?LLVM(Core|MC|MCParser|MCDisassembler|Support|TargetParser|BinaryFormat|Demangle|Remarks|BitstreamReader|DebugInfoDWARF|DebugInfoCodeView|Object|TextAPI)\.(a|lib)$|^lib/(lib)?LLVM(AArch64|AMDGPU|ARM|AVR|BPF|Hexagon|Lanai|LoongArch|M68k|Mips|MSP430|NVPTX|PowerPC|RISCV|Sparc|SPIRV|SystemZ|VE|WebAssembly|X86|XCore|Xtensa|ARC|CSKY|DirectX)(Desc|Info|AsmParser|Disassembler|Utils|CodeGen)\.(a|lib)$')"
+    sed -E -n 's/^(lib\/(lib)?LLVM[A-Za-z0-9_]+\.(a|lib)): .*/\1/p' |
+    grep -E '^lib/(lib)?LLVM(Core|MC|MCParser|MCDisassembler|Support|TargetParser|BinaryFormat|Demangle|Remarks|BitstreamReader|DebugInfoDWARF|DebugInfoCodeView|Object|TextAPI)\.(a|lib)$|^lib/(lib)?LLVM(AArch64|AMDGPU|ARM|AVR|BPF|Hexagon|Lanai|LoongArch|M68k|Mips|MSP430|NVPTX|PowerPC|RISCV|Sparc|SPIRV|SystemZ|VE|WebAssembly|X86|XCore|Xtensa|ARC|CSKY|DirectX)(Desc|Info|AsmParser|Disassembler|Utils|CodeGen)\.(a|lib)$' || true)"
+if [ -z "${TARGET_LIBS}" ]; then
+    echo "no LLVM library targets found in ${BUILD}/build.ninja" >&2
+    exit 1
+fi
 echo "$(echo "${TARGET_LIBS}" | wc -l) libraries"
 # shellcheck disable=SC2086
 ninja -C "${BUILD}" -j "${JOBS}" ${TARGET_LIBS}
