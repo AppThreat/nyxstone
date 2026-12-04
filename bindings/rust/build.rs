@@ -147,8 +147,8 @@ fn search_llvm_config() -> Result<PathBuf> {
         let version = version.parse::<u32>().context("Parsing LLVM version")?;
 
         ensure!(
-            (15..=20).contains(&version),
-            "LLVM major version is {}, must be 15-20.",
+            (15..=23).contains(&version),
+            "LLVM major version is {}, must be 15-23.",
             version
         );
 
@@ -213,7 +213,7 @@ fn target_os_is(name: &str) -> bool {
 fn llvm_config_binary_names() -> impl Iterator<Item = String> {
     // Newest-first so $PATH can carry multiple llvm-config-N binaries without
     // the older one masking the newest the user actually has installed.
-    let base_names = (15..=20)
+    let base_names = (15..=23)
         .rev()
         .flat_map(|version| {
             [

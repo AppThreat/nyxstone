@@ -28,11 +28,12 @@ endif()
 # major.minor matching, but we resolve the install before invoking
 # find_package, so a new 20.2 or 19.3 works without a repo change).
 #
-# LLVM 21 and 22 are not yet supported: their reworked
-# applyFixup/fixupNeedsRelaxationAdvanced APIs are MCFragment-centric and
-# need deeper integration than our detached dummy fragment provides (ARM
-# Thumb fixups crash inside libLLVM).
-set(ALLOWED_LLVM_MAJORS 20 19 18 17 16 15)
+# LLVM 21 reworked the assembler interfaces nyxstone touches (MCFixup kinds,
+# evaluateAsRelocatable, MCValue symbol access, the fragment classes, and an
+# applyFixup that requires a real MCFragment); LLVM 22 merged the fragment
+# classes. The version guards in src/nyxstone.cpp and src/ELFStreamerWrapper.cpp
+# cover both shapes.
+set(ALLOWED_LLVM_MAJORS 23 22 21 20 19 18 17 16 15)
 
 # When NYXSTONE_LLVM_PREFIX is set in CMakeLists.txt it pins CMAKE_PREFIX_PATH
 # and disables system search paths, so find_package will resolve to the

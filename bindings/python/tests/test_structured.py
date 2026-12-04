@@ -9,6 +9,7 @@ Run with `pytest bindings/python/tests/test_structured.py` or `python bindings/p
 """
 
 from nyxstone import Nyxstone, structured_to_dict
+import nyxstone
 
 # Feature strings the corpus consumers decode these architectures with.
 AARCH64_FEATURES = "+v9.5a,+lse,+rcpc,+crc,+aes,+sha2,+sve,+sve2"
@@ -578,7 +579,14 @@ def test_ppc_indexed_and_zero_base_forms():
     assert shape(access(ldx)) == ("Read", "r5", "r3", 1, 0, 8, "None_")
     # cpp__cwe362_concurrency.so at 0x845fc: stdcx. 4, 0, 3 (RA = 0 means no base register)
     (stdcx,) = decode(triple, "", 0x845FC, "ad19807c")
-    assert shape(access(stdcx)) == ("Write", None, "r3", 1, 0, 8, "None_")
+    # The access follows LLVM's descriptor flags, and LLVM 23 models the store
+    # conditional as a load and a store (read-modify-write), the way AArch64's
+    # `stxr` is modelled in every version.
+    major = int(nyxstone.llvm_version.split(".")[0])
+    if major >= 23:
+        assert shape(access(stdcx)) == ("ReadWrite", None, "r3", 1, 0, 8, "None_")
+    else:
+        assert shape(access(stdcx)) == ("Write", None, "r3", 1, 0, 8, "None_")
 
 
 def test_ppc_control_flow():
