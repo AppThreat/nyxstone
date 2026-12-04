@@ -63,8 +63,11 @@ before-all = "sh {package}/ci/install-llvm-linux.sh"
 environment = { NYXSTONE_LLVM_PREFIX = "/opt/llvm" }
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
-musllinux-x86_64-image = "musllinux_1_2"
-musllinux-aarch64-image = "musllinux_1_2"
+# Alpine 3.23 and the musllinux_1_2 image still carry only llvm20; the llvm23
+# packages live in Alpine edge, so the musllinux images point their apk
+# repositories at edge first.
+musllinux-x86_64-image = "blint-musl23:x86_64"
+musllinux-aarch64-image = "blint-musl23:aarch64"
 # default: auditwheel repair -w {dest_dir} {wheel}. It must end with a manylinux_2_28 tag and bundle nothing.
 
 # ----- Linux: musllinux_1_2 with the llvm23-static package of Alpine ---------------------------
