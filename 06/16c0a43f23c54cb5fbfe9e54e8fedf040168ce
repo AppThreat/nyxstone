@@ -1,0 +1,16 @@
+bindings/python/nyxstone-cpp/pynyxstone.cpp
+  h_6a4cc5cdf68def 50-55,86-91,98-99,234-242
+bindings/python/tests/test_binding.py
+  h_6a4cc5cdf68def 229-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0616c0a43f23c54cb5fbfe9e54e8fedf040168ce",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
