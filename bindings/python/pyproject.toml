@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Python bindings for the nyxstone assembler and disassembler, with structured disassembly. A fork by AppThreat."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
+license = "MIT AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0 WITH LLVM-exception AND NCSA AND Spencer-94 AND Unicode-DFS-2015"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 authors = [
     { name = "AppThreat", email = "cloud@appthreat.com" },
