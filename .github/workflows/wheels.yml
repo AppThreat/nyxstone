@@ -44,9 +44,10 @@ on:
 
 permissions: {}
 
+# A newer push cancels a running pull request build, but never a run on main, which fills the LLVM cache.
 concurrency:
   group: wheels-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # The version check runs first, so that a tag with the wrong name fails in seconds and not after the build matrix.
