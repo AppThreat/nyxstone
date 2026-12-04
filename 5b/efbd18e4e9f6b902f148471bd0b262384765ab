@@ -1,0 +1,19 @@
+.github/workflows/retry-starved.yml
+  s_54fc8d0e1eea19::t_2915c8e3f4cb2b 1-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5befbd18e4e9f6b902f148471bd0b262384765ab",
+  "prompts": {},
+  "sessions": {
+    "s_54fc8d0e1eea19": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_11ed8a91-4bdf-4f33-b377-faa61a95019a",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
