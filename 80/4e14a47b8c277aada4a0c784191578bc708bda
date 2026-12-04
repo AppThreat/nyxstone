@@ -1,0 +1,39 @@
+.github/workflows/wheels.yml
+  s_54fc8d0e1eea19::t_01766cac21d5c4 94,96
+  s_54fc8d0e1eea19::t_3e09659d75f262 198,200
+  s_54fc8d0e1eea19::t_e2e9264498d661 89-93,95
+  s_54fc8d0e1eea19::t_9251af605e5b89 193-197,199
+.github/workflows/doxygen.yml
+  s_54fc8d0e1eea19::t_d6cb4f635f1469 24-27,29
+  s_54fc8d0e1eea19::t_3ae0f7becb7681 19
+  s_54fc8d0e1eea19::t_b7852265c8a1f0 52-54
+  s_54fc8d0e1eea19::t_013cae7a51f5d7 20-23,28,30,32
+.github/workflows/rust.yml
+  s_54fc8d0e1eea19::t_37cff28f0f6a1d 42-48,51,57,59-66
+  s_54fc8d0e1eea19::t_d8dd9d62fef1cd 49-50,52,56
+  s_54fc8d0e1eea19::t_9c4ad648f43173 12,15
+  s_54fc8d0e1eea19::t_b31f7489e01848 13-14,16,25
+.github/workflows/cpp.yml
+  s_54fc8d0e1eea19::t_e55d659dba7235 10-11,20
+  s_54fc8d0e1eea19::t_cc338d79aac867 66
+  s_54fc8d0e1eea19::t_240d96e6dcab8e 46-56,58-59,61-65,67-73
+  s_54fc8d0e1eea19::t_3963ccc7dce46e 9,12
+.github/workflows/python.yml
+  s_54fc8d0e1eea19::t_c0e6b1a0c30f4f 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "804e14a47b8c277aada4a0c784191578bc708bda",
+  "prompts": {},
+  "sessions": {
+    "s_54fc8d0e1eea19": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_11ed8a91-4bdf-4f33-b377-faa61a95019a",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": null
+    }
+  }
+}
