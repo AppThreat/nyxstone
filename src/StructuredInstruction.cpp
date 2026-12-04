@@ -37,13 +37,13 @@ namespace {
         if (!reg.valid() || reg.is_zero) {
             return;
         }
-        for (RegisterAccess& existing : list) {
-            if (existing.reg == reg) {
-                // An explicit mention wins over an implicit one, and a clearing write wins over a plain one.
-                existing.implicit = existing.implicit && implicit;
-                existing.clears_upper = existing.clears_upper || clears_upper;
-                return;
-            }
+        const auto existing
+            = std::find_if(list.begin(), list.end(), [&](const RegisterAccess& entry) { return entry.reg == reg; });
+        if (existing != list.end()) {
+            // An explicit mention wins over an implicit one, and a clearing write wins over a plain one.
+            existing->implicit = existing->implicit && implicit;
+            existing->clears_upper = existing->clears_upper || clears_upper;
+            return;
         }
         list.push_back(RegisterAccess { reg, implicit, clears_upper });
     }
@@ -222,12 +222,7 @@ void note_target_code(StructuredInstruction& out, const char* what)
 
 bool name_in(llvm::StringRef name, std::initializer_list<const char*> names)
 {
-    for (const char* candidate : names) {
-        if (name == candidate) {
-            return true;
-        }
-    }
-    return false;
+    return std::any_of(names.begin(), names.end(), [&](const char* candidate) { return name == candidate; });
 }
 
 AccessDirection direction_from_flags(const llvm::MCInstrDesc& desc)

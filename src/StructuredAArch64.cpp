@@ -12,6 +12,9 @@
 #include <llvm/MC/MCInstrAnalysis.h>
 #pragma GCC diagnostic pop
 
+#include <algorithm>
+#include <iterator>
+
 namespace nyxstone::structured {
 
 namespace {
@@ -25,12 +28,9 @@ namespace {
             { "HH", 2 }, { "SBW", 1 }, { "SBX", 1 }, { "SHW", 2 }, { "SHX", 2 }, { "SW", 4 },
             // the SIMD&FP forms of the unscaled-with-acquire loads and the release stores
             { "", 4 }, { "b", 1 }, { "h", 2 }, { "s", 4 }, { "d", 8 }, { "q", 16 } };
-        for (const auto& entry : TYPES) {
-            if (type == entry.type) {
-                return entry.bytes;
-            }
-        }
-        return 0;
+        const auto* const found
+            = std::find_if(std::begin(TYPES), std::end(TYPES), [&](const auto& entry) { return type == entry.type; });
+        return found != std::end(TYPES) ? found->bytes : 0;
     }
 
     bool strip_suffix(llvm::StringRef& text, llvm::StringRef suffix)
@@ -291,7 +291,7 @@ namespace {
         return 0;
     }
 
-    unsigned last_register_before(Context& ctx, unsigned end)
+    unsigned last_register_before(const Context& ctx, unsigned end)
     {
         for (unsigned index = end; index-- > 0;) {
             if (ctx.is_reg(index)) {
@@ -301,7 +301,7 @@ namespace {
         return static_cast<unsigned>(-1);
     }
 
-    bool is_zero_register(Context& ctx, unsigned reg)
+    bool is_zero_register(const Context& ctx, unsigned reg)
     {
         const llvm::StringRef name = ctx.regs.info().getName(reg);
         return name == "XZR" || name == "WZR";

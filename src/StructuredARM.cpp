@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <iterator>
 
 namespace nyxstone::structured {
 
@@ -27,34 +28,32 @@ namespace {
         const char* text;
         uint32_t width;
         AccessDirection direction;
-        bool exclusive; // flagged as a load and a store by LLVM, but only one of them
     };
 
     // Longest first: each entry is tried as a prefix of the name without its Thumb prefix.
-    const Stem STEMS[] = { { "LDAEXB", 1, AccessDirection::Read, true }, { "LDAEXH", 2, AccessDirection::Read, true },
-        { "LDAEXD", 8, AccessDirection::Read, true }, { "LDAEX", 4, AccessDirection::Read, true },
-        { "LDREXB", 1, AccessDirection::Read, true }, { "LDREXH", 2, AccessDirection::Read, true },
-        { "LDREXD", 8, AccessDirection::Read, true }, { "LDREX", 4, AccessDirection::Read, true },
-        { "STLEXB", 1, AccessDirection::Write, true }, { "STLEXH", 2, AccessDirection::Write, true },
-        { "STLEXD", 8, AccessDirection::Write, true }, { "STLEX", 4, AccessDirection::Write, true },
-        { "STREXB", 1, AccessDirection::Write, true }, { "STREXH", 2, AccessDirection::Write, true },
-        { "STREXD", 8, AccessDirection::Write, true }, { "STREX", 4, AccessDirection::Write, true },
-        { "LDRSB", 1, AccessDirection::Read, false }, { "LDRSH", 2, AccessDirection::Read, false },
-        { "LDRBT", 1, AccessDirection::Read, false }, { "LDRHT", 2, AccessDirection::Read, false },
-        { "LDRB", 1, AccessDirection::Read, false }, { "LDRH", 2, AccessDirection::Read, false },
-        { "LDRD", 8, AccessDirection::Read, false }, { "LDRT", 4, AccessDirection::Read, false },
-        { "LDR", 4, AccessDirection::Read, false }, { "STRBT", 1, AccessDirection::Write, false },
-        { "STRB", 1, AccessDirection::Write, false }, { "STRH", 2, AccessDirection::Write, false },
-        { "STRD", 8, AccessDirection::Write, false }, { "STRT", 4, AccessDirection::Write, false },
-        { "STR", 4, AccessDirection::Write, false }, { "LDAB", 1, AccessDirection::Read, false },
-        { "LDAH", 2, AccessDirection::Read, false }, { "LDA", 4, AccessDirection::Read, false },
-        { "STLB", 1, AccessDirection::Write, false }, { "STLH", 2, AccessDirection::Write, false },
-        { "STL", 4, AccessDirection::Write, false }, { "SWPB", 1, AccessDirection::ReadWrite, false },
-        { "SWP", 4, AccessDirection::ReadWrite, false }, { "VLDRD", 8, AccessDirection::Read, false },
-        { "VLDRS", 4, AccessDirection::Read, false }, { "VLDRH", 2, AccessDirection::Read, false },
-        { "VSTRD", 8, AccessDirection::Write, false }, { "VSTRS", 4, AccessDirection::Write, false },
-        { "VSTRH", 2, AccessDirection::Write, false }, { "PLDW", 0, AccessDirection::None, false },
-        { "PLD", 0, AccessDirection::None, false }, { "PLI", 0, AccessDirection::None, false } };
+    const Stem STEMS[] = { { "LDAEXB", 1, AccessDirection::Read }, { "LDAEXH", 2, AccessDirection::Read },
+        { "LDAEXD", 8, AccessDirection::Read }, { "LDAEX", 4, AccessDirection::Read },
+        { "LDREXB", 1, AccessDirection::Read }, { "LDREXH", 2, AccessDirection::Read },
+        { "LDREXD", 8, AccessDirection::Read }, { "LDREX", 4, AccessDirection::Read },
+        { "STLEXB", 1, AccessDirection::Write }, { "STLEXH", 2, AccessDirection::Write },
+        { "STLEXD", 8, AccessDirection::Write }, { "STLEX", 4, AccessDirection::Write },
+        { "STREXB", 1, AccessDirection::Write }, { "STREXH", 2, AccessDirection::Write },
+        { "STREXD", 8, AccessDirection::Write }, { "STREX", 4, AccessDirection::Write },
+        { "LDRSB", 1, AccessDirection::Read }, { "LDRSH", 2, AccessDirection::Read },
+        { "LDRBT", 1, AccessDirection::Read }, { "LDRHT", 2, AccessDirection::Read },
+        { "LDRB", 1, AccessDirection::Read }, { "LDRH", 2, AccessDirection::Read },
+        { "LDRD", 8, AccessDirection::Read }, { "LDRT", 4, AccessDirection::Read }, { "LDR", 4, AccessDirection::Read },
+        { "STRBT", 1, AccessDirection::Write }, { "STRB", 1, AccessDirection::Write },
+        { "STRH", 2, AccessDirection::Write }, { "STRD", 8, AccessDirection::Write },
+        { "STRT", 4, AccessDirection::Write }, { "STR", 4, AccessDirection::Write },
+        { "LDAB", 1, AccessDirection::Read }, { "LDAH", 2, AccessDirection::Read }, { "LDA", 4, AccessDirection::Read },
+        { "STLB", 1, AccessDirection::Write }, { "STLH", 2, AccessDirection::Write },
+        { "STL", 4, AccessDirection::Write }, { "SWPB", 1, AccessDirection::ReadWrite },
+        { "SWP", 4, AccessDirection::ReadWrite }, { "VLDRD", 8, AccessDirection::Read },
+        { "VLDRS", 4, AccessDirection::Read }, { "VLDRH", 2, AccessDirection::Read },
+        { "VSTRD", 8, AccessDirection::Write }, { "VSTRS", 4, AccessDirection::Write },
+        { "VSTRH", 2, AccessDirection::Write }, { "PLDW", 0, AccessDirection::None },
+        { "PLD", 0, AccessDirection::None }, { "PLI", 0, AccessDirection::None } };
 
     llvm::StringRef without_thumb_prefix(llvm::StringRef name)
     {
@@ -230,7 +229,7 @@ namespace {
     }
 
     // The base of the access is the program counter.
-    void resolve_pc_relative(Context& ctx, MemoryAccess& access, bool thumb)
+    void resolve_pc_relative(const Context& ctx, MemoryAccess& access, bool thumb)
     {
         if (access.base.name != "PC" && access.base.name != "R15") {
             return;
@@ -344,13 +343,9 @@ namespace {
             return;
         }
 
-        const Stem* stem = nullptr;
-        for (const Stem& candidate : STEMS) {
-            if (starts_with(bare, candidate.text)) {
-                stem = &candidate;
-                break;
-            }
-        }
+        const Stem* const found = std::find_if(std::begin(STEMS), std::end(STEMS),
+            [&](const Stem& candidate) { return starts_with(bare, candidate.text); });
+        const Stem* stem = found != std::end(STEMS) ? found : nullptr;
         MemoryAccess access;
         if (stem == nullptr) {
             // VLD1..VLD4, VST1..VST4 and coprocessor transfers: address register known, size left open.

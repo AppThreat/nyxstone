@@ -239,6 +239,7 @@ tl::expected<std::vector<Nyxstone::Instruction>, std::string> Nyxstone::disassem
     });
 }
 
+// cppcheck-suppress unusedFunction // public API, called by the bindings
 tl::expected<std::vector<StructuredInstruction>, std::string> Nyxstone::disassemble_to_structured(
     const std::vector<uint8_t>& bytes, uint64_t address, size_t count) const
 {
@@ -914,8 +915,8 @@ tl::expected<void, std::string> Nyxstone::disassemble_impl(const std::vector<uin
         }
 
         if (structured != nullptr) {
-            structured->push_back(structured_builder->build(insn, address + pos,
-                llvm::ArrayRef<u8>(data.data() + pos, static_cast<size_t>(insn_size)), insn_view));
+            structured->push_back(structured_builder->build(
+                insn, address + pos, llvm::ArrayRef<u8>(data.data() + pos, static_cast<size_t>(insn_size)), insn_view));
         }
 
         insn_count += 1;

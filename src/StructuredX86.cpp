@@ -13,6 +13,9 @@
 #include <llvm/MC/MCInstrAnalysis.h>
 #pragma GCC diagnostic pop
 
+#include <algorithm>
+#include <iterator>
+
 namespace nyxstone::structured {
 
 namespace {
@@ -79,12 +82,8 @@ namespace {
 
     bool starts_with_any(llvm::StringRef name, std::initializer_list<const char*> prefixes)
     {
-        for (const char* prefix : prefixes) {
-            if (starts_with(name, prefix)) {
-                return true;
-            }
-        }
-        return false;
+        return std::any_of(
+            prefixes.begin(), prefixes.end(), [&](const char* prefix) { return starts_with(name, prefix); });
     }
 
     // `MOVSB`, `STOSQ`: the stem and the width of a string instruction, or an empty stem.

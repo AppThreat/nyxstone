@@ -10,6 +10,9 @@
 #include <llvm/MC/MCInstrAnalysis.h>
 #pragma GCC diagnostic pop
 
+#include <algorithm>
+#include <iterator>
+
 namespace nyxstone::structured {
 
 namespace {
@@ -154,26 +157,24 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
 
     MemoryAccess access;
     bool known = false;
-    for (const Entry& entry : TABLE) {
-        if (name == entry.name) {
-            access.direction = entry.direction;
-            access.width_bytes = entry.width;
-            access.width_source = "opcode";
-            known = true;
-            break;
-        }
+    const Entry* const entry = std::find_if(
+        std::begin(TABLE), std::end(TABLE), [&](const Entry& candidate) { return name == candidate.name; });
+    if (entry != std::end(TABLE)) {
+        access.direction = entry->direction;
+        access.width_bytes = entry->width;
+        access.width_source = "opcode";
+        known = true;
     }
     if (!known) {
-        for (const Atomic& atomic : ATOMICS) {
-            if (starts_with(name, atomic.stem)) {
-                const uint32_t width = atomic_width(name.drop_front(llvm::StringRef(atomic.stem).size()));
-                if (width != 0) {
-                    access.direction = atomic.direction;
-                    access.width_bytes = width;
-                    access.width_source = "opcode";
-                    known = true;
-                }
-                break;
+        const Atomic* const atomic = std::find_if(std::begin(ATOMICS), std::end(ATOMICS),
+            [&](const Atomic& candidate) { return starts_with(name, candidate.stem); });
+        if (atomic != std::end(ATOMICS)) {
+            const uint32_t width = atomic_width(name.drop_front(llvm::StringRef(atomic->stem).size()));
+            if (width != 0) {
+                access.direction = atomic->direction;
+                access.width_bytes = width;
+                access.width_source = "opcode";
+                known = true;
             }
         }
     }
