@@ -1,0 +1,21 @@
+.github/workflows/wheels.yml
+  s_54fc8d0e1eea19::t_39c3b3df873456 284-366,369
+  s_54fc8d0e1eea19::t_05e44ac97aa7f3 198
+  s_54fc8d0e1eea19::t_a17721cec3e283 11-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcf9cd4471ce88011509cb733be2e3f3ffa500e0",
+  "prompts": {},
+  "sessions": {
+    "s_54fc8d0e1eea19": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_11ed8a91-4bdf-4f33-b377-faa61a95019a",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
