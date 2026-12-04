@@ -1,9 +1,9 @@
 """Tests for the structured disassembly result.
 
-Every case is an instruction taken from a build of the blint memory-safety corpus. The comment on each case names
-the build (toolchain/target/profile) and the file, and the address of the instruction in it. The expected values are
-read off the instruction's text, which is how the instruction is written in the architecture manual, and not copied
-from this library's own output.
+Most cases are instructions taken from a build of the blint memory-safety corpus. The comment on each such case names
+the build (toolchain/target/profile) and the file, and the address of the instruction in it. The cases in the section
+"Edge cases of the address forms" are encodings written for the test, each named by its text. The expected values are
+read off the instruction's text and the architecture manual, and not copied from this library's own output.
 
 Run with `pytest bindings/python/tests/test_structured.py` or `python bindings/python/tests/test_structured.py`.
 """
@@ -592,6 +592,96 @@ def test_ppc_control_flow():
     assert bctr.kind.name == "IndirectBranch"
     (bctrl,) = decode(triple, "", 0x1F998, "2104804e")
     assert bctrl.kind.name == "IndirectCall"
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Edge cases of the address forms
+
+
+def test_arm_load_multiple_writes_a_base_in_its_list():
+    # ldm r0, {r0, r1}: r0 is the address and is then loaded
+    for triple, hex_bytes in (("armv7-linux-gnueabihf", "030090e8"), ("thumbv7-linux-gnueabihf", "03c8")):
+        (insn,) = decode(triple, "", 0x1000, hex_bytes)
+        assert insn.assembly == "ldm r0, {r0, r1}", triple
+        assert regs(insn.regs_read) == {"r0"}, triple
+        assert regs(insn.regs_written) == {"r0", "r1"}, triple
+        assert shape(access(insn)) == ("Read", "r0", None, 1, 0, 8, "None_"), triple
+
+
+def test_arm_block_transfer_writeback_follows_the_addressing_mode():
+    # IB and DB step the address before each word, IA and DA after it; the displacement is where the block starts.
+    cases = (
+        ("0600b0e9", "ldmib r0!, {r1, r2}", 4, "PreIndex"),
+        ("060030e8", "ldmda r0!, {r1, r2}", -4, "PostIndex"),
+        ("060030e9", "ldmdb r0!, {r1, r2}", -8, "PreIndex"),
+        ("0600b0e8", "ldm r0!, {r1, r2}", 0, "PostIndex"),
+    )
+    for hex_bytes, text, displacement, writeback in cases:
+        (insn,) = decode("armv7-linux-gnueabihf", "", 0x1000, hex_bytes)
+        assert insn.assembly == text
+        assert shape(access(insn)) == ("Read", "r0", None, 1, displacement, 8, writeback), text
+
+
+def test_arm_minus_zero_offset_is_the_base_itself():
+    # ldr r0, [r1, #-0]: the encoding subtracts zero
+    (insn,) = decode("armv7-linux-gnueabihf", "", 0x1000, "000011e5")
+    assert insn.assembly == "ldr r0, [r1, #-0]"
+    assert shape(access(insn)) == ("Read", "r1", None, 1, 0, 4, "None_")
+    # ldr.w r0, [pc, #-0] at 0x1000: Align(pc, 4) is 0x1004
+    (insn,) = decode("thumbv7-linux-gnueabihf", "", 0x1000, "5ff80000")
+    assert access(insn).displacement == 0
+    assert access(insn).address == 0x1004
+
+
+def test_x86_32_absolute_address_wraps_at_32_bits():
+    # mov ecx, dword ptr [0x80000000]
+    (insn,) = decode("i686-linux-gnu", "", 0x1000, "8b0d00000080")
+    assert access(insn).has_address and access(insn).address == 0x80000000
+
+
+def test_x86_moffs_forms_have_an_absolute_access():
+    # mov eax, dword ptr [0x80000000] (a1 moffs32) and mov dword ptr [0x80000000], eax (a3 moffs32)
+    (load,) = decode("i686-linux-gnu", "", 0x1000, "a100000080")
+    assert load.opcode_name == "MOV32ao32" and not load.memory_incomplete
+    assert shape(access(load)) == ("Read", None, None, 1, 0x80000000, 4, "None_")
+    assert access(load).address == 0x80000000
+    (store,) = decode("i686-linux-gnu", "", 0x1000, "a300000080")
+    assert shape(access(store)) == ("Write", None, None, 1, 0x80000000, 4, "None_")
+    # movabs al, byte ptr [0x1122334455667788]
+    (wide,) = decode("x86_64-linux-gnu", "", 0x1000, "a08877665544332211")
+    assert shape(access(wide)) == ("Read", None, None, 1, 0x1122334455667788, 1, "None_")
+    assert regs(wide.regs_written) == {"al"}
+
+
+def test_x86_eip_relative_address_is_resolved():
+    # mov eax, dword ptr [eip + 16] at 0x1000, seven bytes: 0x1007 + 16
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "678b0510000000")
+    assert access(insn).pc_relative and access(insn).address == 0x1017
+
+
+def test_x86_iret_pops_the_whole_frame():
+    # iretq: rip, cs, rflags, rsp and ss, eight bytes each
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "48cf")
+    assert shape(access(insn)) == ("Read", "rsp", None, 1, 0, 40, "None_")
+    # iretd in 32-bit code: eip, cs and eflags
+    (insn,) = decode("i686-linux-gnu", "", 0x1000, "cf")
+    assert access(insn).width_bytes == 12
+
+
+def test_riscv32_auipc_target_wraps_at_32_bits():
+    # auipc a0, 0xfffff at address 0: 0 - 0x1000 modulo 2^32
+    (insn,) = decode("riscv32-linux-gnu", "", 0, "17f5ffff")
+    assert insn.operands[1].target == 0xFFFFF000
+
+
+def test_aarch64_rcpc3_pre_indexed_release_store():
+    # stlr w0, [x1, #-4]!: the base moves down by the access size, and the offset is no operand
+    try:
+        (insn,) = decode("aarch64-linux-gnu", "+rcpc3", 0x1000, "20088099")
+    except ValueError:
+        return  # an LLVM without RCPC3
+    assert insn.assembly == "stlr w0, [x1, #-4]!"
+    assert shape(access(insn)) == ("Write", "x1", None, 1, -4, 4, "PreIndex")
 
 
 # ------------------------------------------------------------------------------------------------------------

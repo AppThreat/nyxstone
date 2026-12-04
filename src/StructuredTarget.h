@@ -10,12 +10,17 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/MC/MCInst.h>
 #include <llvm/MC/MCInstrDesc.h>
 #include <llvm/MC/MCInstrInfo.h>
 #include <llvm/MC/MCRegisterInfo.h>
 #include <llvm/MC/MCSubtargetInfo.h>
+#if LLVM_VERSION_MAJOR >= 16
 #include <llvm/TargetParser/Triple.h>
+#else
+#include <llvm/ADT/Triple.h>
+#endif
 #pragma GCC diagnostic pop
 
 #include <initializer_list>
@@ -28,6 +33,24 @@ class MCInstrAnalysis;
 } // namespace llvm
 
 namespace nyxstone::structured {
+
+// Helpers for what changed between the LLVM releases this library builds against (15 to 20). LLVM 15 has no
+// StringRef::starts_with and ends_with (only startswith and endswith, which later releases deprecate), and its
+// MCInstrDesc::operands() is an iterator range without size() and operator[].
+inline bool starts_with(llvm::StringRef text, llvm::StringRef prefix)
+{
+    return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
+}
+
+inline bool ends_with(llvm::StringRef text, llvm::StringRef suffix)
+{
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
+inline const llvm::MCOperandInfo& operand_info_at(const llvm::MCInstrDesc& desc, unsigned index)
+{
+    return desc.operands().begin()[index];
+}
 
 /// Builds `RegisterRef`s and caches them, so the family search and the printer run once per register.
 class RegisterTable {
@@ -88,7 +111,7 @@ struct Context {
     /// The operand description for operand `index`, null if the operand is variadic or out of range.
     const llvm::MCOperandInfo* operand_info(unsigned index) const
     {
-        return index < desc.operands().size() ? &desc.operands()[index] : nullptr;
+        return index < desc.getNumOperands() ? &operand_info_at(desc, index) : nullptr;
     }
     bool is_reg(unsigned index) const { return index < inst.getNumOperands() && inst.getOperand(index).isReg(); }
     bool is_imm(unsigned index) const { return index < inst.getNumOperands() && inst.getOperand(index).isImm(); }
@@ -107,7 +130,8 @@ struct Context {
     bool is_memory_operand(unsigned index) const;
 };
 
-/// Marks the operands `first .. first + count` as part of access `memory_index` with the given roles.
+/// Gives operand `operand` the role `role` in access `memory_index` (-1 for an operand of no access). An operand
+/// index past the end of the operand list is ignored.
 void set_operand_role(StructuredInstruction& out, unsigned operand, const char* role, int memory_index);
 
 /// Records that architecture-specific code contributed `what`, once.

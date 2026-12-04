@@ -89,13 +89,54 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "flag:syscall");
     }
 
+    // Returns and calls through a register. LLVM 15 and 16 call every JALR a call and none a return. From LLVM 17 the
+    // target's analysis follows the hints of the specification, and this repeats them for every release: a jump that
+    // links a register is a call, and a jump to ra or t0 that links nothing is a return.
+    const auto link_register = [&](unsigned index) {
+        const llvm::StringRef reg = ctx.is_reg(index) ? ctx.regs.info().getName(ctx.reg_id(index)) : "";
+        return reg == "X1" || reg == "X5";
+    };
+    const unsigned zero = ctx.regs.find("X0");
+    if (name == "JALR" || name == "C_JR" || name == "C_JALR") {
+        bool jump_return = false;
+        bool jump_call = false;
+        if (name == "JALR") {
+            jump_call = ctx.is_reg(0) && ctx.reg_id(0) != zero;
+            jump_return = !jump_call && link_register(1);
+        } else if (name == "C_JR") {
+            jump_return = link_register(0);
+        } else {
+            jump_call = true;
+        }
+        if (out.is_return != jump_return || out.is_call != jump_call) {
+            note_target_code(out, "flag:return");
+        }
+        out.is_return = jump_return;
+        out.is_call = jump_call;
+        out.is_indirect_branch = !jump_return && !jump_call;
+        out.is_branch = out.is_indirect_branch;
+    }
+    // The same for direct jumps: LLVM 15 and 16 call `j` (JAL that links x0) a call.
+    if (name == "JAL" || name == "C_J" || name == "C_JAL") {
+        const bool jump_call = name == "C_JAL" || (name == "JAL" && ctx.is_reg(0) && ctx.reg_id(0) != zero);
+        if (out.is_call != jump_call) {
+            note_target_code(out, "flag:call");
+        }
+        out.is_call = jump_call;
+        out.is_branch = !jump_call;
+    }
+
     // AUIPC adds its immediate, shifted into the upper 20 bits, to its own address.
     if (name == "AUIPC" && ctx.inst.getNumOperands() >= 2 && ctx.is_imm(1)) {
         const int64_t imm20 = ctx.imm(1) & 0xfffff;
         const int64_t signed_imm = (imm20 & 0x80000) != 0 ? imm20 - 0x100000 : imm20;
         out.operands[1].kind = OperandKind::PcRelative;
         out.operands[1].has_target = true;
-        out.operands[1].target = ctx.address + static_cast<uint64_t>(signed_imm * 4096);
+        uint64_t target = ctx.address + static_cast<uint64_t>(signed_imm * 4096);
+        if (!ctx.triple.isArch64Bit()) {
+            target &= 0xffffffffu; // RV32 computes addresses modulo 2^32
+        }
+        out.operands[1].target = target;
         note_target_code(out, "pc_relative_target");
     }
 
@@ -121,7 +162,7 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
     }
     if (!known) {
         for (const Atomic& atomic : ATOMICS) {
-            if (name.starts_with(atomic.stem)) {
+            if (starts_with(name, atomic.stem)) {
                 const uint32_t width = atomic_width(name.drop_front(llvm::StringRef(atomic.stem).size()));
                 if (width != 0) {
                     access.direction = atomic.direction;
@@ -133,7 +174,7 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
             }
         }
     }
-    const bool vector = name.starts_with("VL") || name.starts_with("VS");
+    const bool vector = starts_with(name, "VL") || starts_with(name, "VS");
     if (!known && vector) {
         // Vector loads and stores move as many elements as the vector length gives, which is a run-time value.
         access.direction = direction_from_flags(ctx.desc);
@@ -144,7 +185,7 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
     }
 
     // The base register is the operand with the memory type, and a displacement follows it when there is one.
-    const unsigned fixed = static_cast<unsigned>(ctx.desc.operands().size());
+    const unsigned fixed = ctx.desc.getNumOperands();
     for (unsigned index = 0; index < fixed; ++index) {
         if (ctx.is_memory_operand(index) && ctx.is_reg(index)) {
             access.base = ctx.regs.get(ctx.reg_id(index));
@@ -160,6 +201,29 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
             }
             access.decomposed = known;
             break;
+        }
+    }
+    // LLVM 15 does not give the address operand the memory type. The layouts are fixed: a scalar load or store ends in
+    // the base register and the offset, and an atomic or a vector load or store takes the address in its second
+    // operand.
+    if (!access.base.valid() && known) {
+        const unsigned count = ctx.inst.getNumOperands();
+        unsigned base = count;
+        if (!vector && count >= 2 && ctx.is_imm(count - 1) && ctx.is_reg(count - 2)) {
+            base = count - 2;
+            access.displacement = ctx.imm(count - 1);
+            access.operand_count = 2;
+            set_operand_role(out, count - 1, "displacement", 0);
+        } else if (count >= 2 && ctx.is_reg(1)) {
+            base = 1;
+            access.operand_count = 1;
+        }
+        if (base < count) {
+            access.base = ctx.regs.get(ctx.reg_id(base));
+            access.first_operand = static_cast<int32_t>(base);
+            access.decomposed = true;
+            set_operand_role(out, base, "base", 0);
+            note_target_code(out, "memory");
         }
     }
     out.memory.push_back(std::move(access));

@@ -60,7 +60,7 @@ namespace {
         const auto& table = widths();
         auto found = table.find(text);
         if (found != table.end()) {
-            return { found->second, text.size() > 2 && llvm::StringRef(text).ends_with("UX") };
+            return { found->second, text.size() > 2 && ends_with(llvm::StringRef(text), "UX") };
         }
         // D-form update: LWZU, STDU, LFDU
         if (text.size() > 2 && text.back() == 'U') {
@@ -100,7 +100,7 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
     }
 
     // The run of memory-typed operands: [displacement, base] or [base, index].
-    const unsigned fixed = static_cast<unsigned>(ctx.desc.operands().size());
+    const unsigned fixed = ctx.desc.getNumOperands();
     unsigned start = fixed;
     unsigned length = 0;
     for (unsigned index = 0; index < fixed; ++index) {

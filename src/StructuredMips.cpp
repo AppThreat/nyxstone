@@ -69,7 +69,7 @@ namespace {
     // Takes the stem out of an opcode name: `LW_MM` and `LW16_MM` give `LW`, `LwRxSpImmX16` gives `Lw`.
     const Stem* find_stem(llvm::StringRef name)
     {
-        if ((name.starts_with("LD_") || name.starts_with("ST_")) && name.size() == 4) {
+        if ((starts_with(name, "LD_") || starts_with(name, "ST_")) && name.size() == 4) {
             static const Stem MSA_LOAD { "LD_", 16, AccessDirection::Read };
             static const Stem MSA_STORE { "ST_", 16, AccessDirection::Write };
             return name[0] == 'L' ? &MSA_LOAD : &MSA_STORE;
@@ -105,17 +105,17 @@ namespace {
 void decode_mips(Context& ctx, StructuredInstruction& out)
 {
     const llvm::StringRef name = ctx.name;
-    if (name.starts_with("BREAK") || name.starts_with("SDBBP") || name.starts_with("TEQ") || name.starts_with("TNE")
-        || name.starts_with("TGE") || name.starts_with("TLT") || name.starts_with("Break")) {
+    if (starts_with(name, "BREAK") || starts_with(name, "SDBBP") || starts_with(name, "TEQ") || starts_with(name, "TNE")
+        || starts_with(name, "TGE") || starts_with(name, "TLT") || starts_with(name, "Break")) {
         out.is_trap = true;
         note_target_code(out, "flag:trap");
     }
-    if (name.starts_with("SYSCALL")) {
+    if (starts_with(name, "SYSCALL")) {
         out.is_syscall = true;
         note_target_code(out, "flag:syscall");
     }
     // `jr $ra` is the return, and LLVM has a separate pseudo-instruction for it that the disassembler never makes.
-    if (!out.is_return && (name.starts_with("JR") || name.starts_with("JALR")) && !name.starts_with("JRADD")) {
+    if (!out.is_return && (starts_with(name, "JR") || starts_with(name, "JALR")) && !starts_with(name, "JRADD")) {
         bool reads_ra = false;
         for (const RegisterAccess& read : out.regs_read) {
             reads_ra = reads_ra || (!read.implicit && (read.reg.name == "RA" || read.reg.name == "RA_64"));
@@ -170,7 +170,7 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         out.memory.push_back(std::move(access));
         return;
     }
-    if (ctx.name.ends_with("XC1") && operand_total == 3 && ctx.is_reg(1) && ctx.is_reg(2)) {
+    if (ends_with(ctx.name, "XC1") && operand_total == 3 && ctx.is_reg(1) && ctx.is_reg(2)) {
         // Indexed floating-point loads and stores: the data register, the base and the index, none of them typed.
         access.base = ctx.regs.get(ctx.reg_id(1));
         access.index = ctx.regs.get(ctx.reg_id(2));
@@ -184,7 +184,7 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
     }
 
     // The memory-typed operands: `[base, offset]` or `[base, index]`.
-    const unsigned fixed = static_cast<unsigned>(ctx.desc.operands().size());
+    const unsigned fixed = ctx.desc.getNumOperands();
     int last = -1;
     unsigned memory_operands = 0;
     for (unsigned index = 0; index < fixed; ++index) {

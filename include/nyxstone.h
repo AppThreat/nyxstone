@@ -2,6 +2,8 @@
 
 #include <expected.hpp>
 
+#include <memory>
+
 #include "nyxstone_structured.h"
 
 #pragma GCC diagnostic push
@@ -21,6 +23,10 @@
 #pragma GCC diagnostic pop
 
 namespace nyxstone {
+
+namespace structured {
+    struct SharedTables;
+} // namespace structured
 
 /// Minimal MCObjectFileInfo replacement: only registers `.text` with the
 /// MCContext, skipping the ~40 other section creations performed by
@@ -237,6 +243,10 @@ private:
     // references to them. The MCDisassembler itself is NOT cached: it carries
     // mutable ITSTATE state on ARM/Thumb that would leak across disassemble() calls.
     std::unique_ptr<llvm::MCContext> disasm_context;
+    // The structured decoder's register table and instruction analysis, made on the first call of
+    // `disassemble_to_structured` and kept for the instance. A shared_ptr, so that this header needs no complete type.
+    // Like the rest of the instance, it is not safe for concurrent calls.
+    mutable std::shared_ptr<structured::SharedTables> structured_tables;
     // The assembler's MCContext is NOT cached: LLVM's parser/backend internals
     // call MCContext::reportError with SMLocs tied to the per-call SourceMgr.
     // A cached context with no matching SourceMgr would crash inside LLVM's

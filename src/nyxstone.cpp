@@ -861,8 +861,12 @@ tl::expected<void, std::string> Nyxstone::disassemble_impl(const std::vector<uin
     // serves the whole call.
     std::unique_ptr<structured::StructuredBuilder> structured_builder;
     if (structured != nullptr) {
+        if (!structured_tables) {
+            structured_tables = std::make_shared<structured::SharedTables>(
+                target, triple, *register_info, *instruction_info, *instruction_printer);
+        }
         structured_builder = std::make_unique<structured::StructuredBuilder>(
-            target, triple, *register_info, *instruction_info, *subtarget_info, *instruction_printer);
+            *structured_tables, *register_info, *instruction_info, *subtarget_info);
     }
     while (true) {
         llvm::MCInst insn;

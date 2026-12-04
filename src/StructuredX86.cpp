@@ -80,7 +80,7 @@ namespace {
     bool starts_with_any(llvm::StringRef name, std::initializer_list<const char*> prefixes)
     {
         for (const char* prefix : prefixes) {
-            if (name.starts_with(prefix)) {
+            if (starts_with(name, prefix)) {
                 return true;
             }
         }
@@ -93,7 +93,7 @@ namespace {
         static const char* const STEMS[] = { "MOVS", "CMPS", "LODS", "STOS", "SCAS", "INS", "OUTS" };
         for (const char* stem : STEMS) {
             const llvm::StringRef prefix(stem);
-            if (name.size() == prefix.size() + 1 && name.starts_with(prefix)) {
+            if (name.size() == prefix.size() + 1 && starts_with(name, prefix)) {
                 switch (name.back()) {
                 case 'B':
                     width = 1;
@@ -119,7 +119,7 @@ namespace {
     {
         for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
             const unsigned reg = ctx.reg_id(index);
-            if (reg != 0 && llvm::StringRef(ctx.regs.info().getName(reg)).ends_with(suffix)) {
+            if (reg != 0 && ends_with(llvm::StringRef(ctx.regs.info().getName(reg)), suffix)) {
                 return reg;
             }
         }
@@ -140,6 +140,42 @@ namespace {
         return access;
     }
 
+    // `MOV32ao32` (`mov eax, [moffs]`) and `MOV32o32a` (`mov [moffs], eax`): the accumulator and an absolute offset,
+    // which LLVM gives as two memory-typed operands, the offset and the segment. Returns false for any other opcode.
+    bool parse_moffs(llvm::StringRef name, bool& loads, uint32_t& width, uint32_t& address_bits)
+    {
+        if (!name.consume_front("MOV")) {
+            return false;
+        }
+        unsigned data_bits = 0;
+        if (name.consumeInteger(10, data_bits)
+            || (data_bits != 8 && data_bits != 16 && data_bits != 32 && data_bits != 64)) {
+            return false;
+        }
+        loads = name.consume_front("ao");
+        if (!loads && !name.consume_front("o")) {
+            return false;
+        }
+        unsigned offset_bits = 0;
+        if (name.consumeInteger(10, offset_bits) || (offset_bits != 16 && offset_bits != 32 && offset_bits != 64)) {
+            return false;
+        }
+        if (!loads && !name.consume_front("a")) {
+            return false;
+        }
+        if (!name.empty()) {
+            return false;
+        }
+        width = data_bits / 8;
+        address_bits = offset_bits;
+        return true;
+    }
+
+    uint64_t truncate_address(uint64_t address, unsigned bits)
+    {
+        return bits >= 64 ? address : address & ((uint64_t { 1 } << bits) - 1);
+    }
+
     unsigned stack_pointer(Context& ctx)
     {
         return ctx.regs.find(ctx.triple.getArch() == llvm::Triple::x86_64 ? "RSP" : "ESP");
@@ -154,8 +190,8 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
     bool handled = false;
 
     // LLVM flags only the `ud` family as traps.
-    if (name_in(name, { "INT3", "INTO", "INT1", "HLT", "UD0", "UD1", "UD2" }) || name.starts_with("UD1")
-        || name.starts_with("UD0")) {
+    if (name_in(name, { "INT3", "INTO", "INT1", "HLT", "UD0", "UD1", "UD2" }) || starts_with(name, "UD1")
+        || starts_with(name, "UD0")) {
         if (!ctx.desc.isTrap()) {
             note_target_code(out, "flag:trap");
         }
@@ -168,8 +204,8 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
 
     // Explicit addresses: runs of five memory-typed operands. LEA is the exception: it computes an address and its
     // operand has no memory type, so the five operands after the destination are taken as the address.
-    const unsigned operand_count = static_cast<unsigned>(ctx.desc.operands().size());
-    const bool is_lea = name.starts_with("LEA") && operand_count == 1 + ADDRESS_OPERANDS;
+    const unsigned operand_count = ctx.desc.getNumOperands();
+    const bool is_lea = starts_with(name, "LEA") && operand_count == 1 + ADDRESS_OPERANDS;
     for (unsigned index = 0; index < operand_count;) {
         if (!ctx.is_memory_operand(index) && !(is_lea && index == 1)) {
             ++index;
@@ -189,7 +225,7 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             // These read or write the explicit operand, and the stack through the implicit one below.
             if (starts_with_any(name, { "PUSH", "CALL", "JMP", "LJMP", "LCALL" })) {
                 access.direction = AccessDirection::Read;
-            } else if (name.starts_with("POP")) {
+            } else if (starts_with(name, "POP")) {
                 access.direction = AccessDirection::Write;
             }
             access.base = ctx.regs.get(ctx.reg_id(index));
@@ -218,9 +254,17 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
                         access.address = *resolved;
                     }
                 }
+                if (!access.has_address && access.base.name == "EIP") {
+                    // LLVM resolves only RIP. With the address-size prefix the address wraps at 32 bits.
+                    access.has_address = true;
+                    access.address
+                        = truncate_address(ctx.address + ctx.size + static_cast<uint64_t>(access.displacement), 32);
+                    note_target_code(out, "memory");
+                }
             } else if (!access.base.valid() && !access.index.valid() && !access.segment.valid()) {
+                // An absolute address. Its displacement is signed, and 32-bit code computes addresses modulo 2^32.
                 access.has_address = true;
-                access.address = static_cast<uint64_t>(access.displacement);
+                access.address = truncate_address(static_cast<uint64_t>(access.displacement), pointer_size * 8);
             }
             const int memory_index = static_cast<int>(out.memory.size());
             set_operand_role(out, index, "base", memory_index);
@@ -232,6 +276,32 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             handled = true;
         }
         index += run;
+    }
+
+    // The accumulator moves with an absolute offset.
+    bool moffs_loads = false;
+    uint32_t moffs_width = 0;
+    uint32_t moffs_bits = 0;
+    if (!handled && parse_moffs(name, moffs_loads, moffs_width, moffs_bits) && ctx.is_imm(0)) {
+        MemoryAccess access;
+        access.direction = moffs_loads ? AccessDirection::Read : AccessDirection::Write;
+        access.displacement = ctx.imm(0);
+        access.segment = ctx.regs.get(ctx.reg_id(1));
+        access.width_bytes = moffs_width;
+        access.width_source = "opcode";
+        access.first_operand = 0;
+        access.operand_count = 2;
+        access.decomposed = true;
+        if (!access.segment.valid()) {
+            access.has_address = true;
+            access.address = truncate_address(static_cast<uint64_t>(access.displacement), moffs_bits);
+        }
+        const int memory_index = static_cast<int>(out.memory.size());
+        set_operand_role(out, 0, "displacement", memory_index);
+        set_operand_role(out, 1, "segment", memory_index);
+        out.memory.push_back(std::move(access));
+        note_target_code(out, "memory");
+        handled = true;
     }
 
     // String instructions: both pointers are implicit operands.
@@ -256,12 +326,16 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
     }
 
     // Stack instructions: the access goes through the stack pointer.
-    const bool pushes = starts_with_any(name, { "PUSH", "CALL", "LCALL" }) && !name.starts_with("PUSHA");
-    const bool pops = (name.starts_with("POP") && !name.starts_with("POPA") && !name.starts_with("POPCNT"))
-        || name.starts_with("RET") || name.starts_with("LRET") || name.starts_with("IRET");
+    const bool pushes = starts_with_any(name, { "PUSH", "CALL", "LCALL" }) && !starts_with(name, "PUSHA");
+    const bool pops = (starts_with(name, "POP") && !starts_with(name, "POPA") && !starts_with(name, "POPCNT"))
+        || starts_with(name, "RET") || starts_with(name, "LRET") || starts_with(name, "IRET");
     if (pushes || pops) {
         uint32_t width = operand_size_from_name(name, pointer_size);
-        if (name.starts_with("LCALL") || name.starts_with("LRET") || name.starts_with("IRET")) {
+        if (starts_with(name, "IRET")) {
+            // the instruction pointer, the code segment and the flags; in 64-bit mode also the stack pointer and the
+            // stack segment
+            width *= name == "IRET64" || pointer_size == 8 ? 5 : 3;
+        } else if (starts_with(name, "LCALL") || starts_with(name, "LRET")) {
             width *= 2; // the far forms move an offset and a selector
         }
         const unsigned sp = stack_pointer(ctx);

@@ -13,12 +13,27 @@
 
 namespace nyxstone::structured {
 
+/// What the structured decoder keeps for the lifetime of one `Nyxstone` instance: LLVM's instruction analysis and the
+/// register table, which computes the name, family and width of each register once. Building the table walks every
+/// register and register class of the target, which costs far more than decoding a short run of instructions.
+///
+/// Not safe for concurrent use, like the `Nyxstone` instance that owns it.
+struct SharedTables {
+    SharedTables(const llvm::Target& target, const llvm::Triple& triple, const llvm::MCRegisterInfo& register_info,
+        const llvm::MCInstrInfo& instr_info, llvm::MCInstPrinter& printer);
+
+    // A copy, so that the tables do not depend on where the owning instance keeps its triple.
+    const llvm::Triple triple;
+    const std::unique_ptr<llvm::MCInstrAnalysis> analysis;
+    RegisterTable regs;
+};
+
 /// Turns each decoded `MCInst` of a run into a `StructuredInstruction`. One builder serves one disassembly call:
 /// it carries the Thumb IT-block and MIPS delay-slot state from instruction to instruction.
 class StructuredBuilder {
 public:
-    StructuredBuilder(const llvm::Target& target, const llvm::Triple& triple, const llvm::MCRegisterInfo& register_info,
-        const llvm::MCInstrInfo& instr_info, const llvm::MCSubtargetInfo& sti, llvm::MCInstPrinter& printer);
+    StructuredBuilder(SharedTables& tables, const llvm::MCRegisterInfo& register_info,
+        const llvm::MCInstrInfo& instr_info, const llvm::MCSubtargetInfo& sti);
 
     /// @param inst The decoded instruction.
     /// @param address The address of the instruction.
@@ -32,8 +47,8 @@ private:
     const llvm::MCInstrInfo& m_instr_info;
     const llvm::MCSubtargetInfo& m_sti;
     const llvm::MCRegisterInfo& m_register_info;
-    std::unique_ptr<llvm::MCInstrAnalysis> m_analysis;
-    RegisterTable m_regs;
+    const llvm::MCInstrAnalysis* m_analysis;
+    RegisterTable& m_regs;
     StreamState m_state;
 };
 

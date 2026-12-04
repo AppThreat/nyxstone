@@ -19,7 +19,7 @@ namespace {
     std::vector<unsigned> implicit_registers(const llvm::MCInstrDesc& desc, bool uses)
     {
         std::vector<unsigned> result;
-#if LLVM_VERSION_MAJOR >= 18
+#if LLVM_VERSION_MAJOR >= 16
         for (const llvm::MCPhysReg reg : uses ? desc.implicit_uses() : desc.implicit_defs()) {
             result.push_back(reg);
         }
@@ -67,7 +67,7 @@ bool RegisterTable::is_tuple(unsigned id)
     static const char* const PREFIXES[] = { "G8p", "Gp", "VSRp", "ACC", "UACC", "WACC", "DMR" };
     for (const char* prefix : PREFIXES) {
         const size_t length = std::char_traits<char>::length(prefix);
-        if (name.starts_with(prefix) && name.size() > length
+        if (starts_with(name, prefix) && name.size() > length
             && std::isdigit(static_cast<unsigned char>(name[length])) != 0) {
             return true;
         }
@@ -137,8 +137,8 @@ unsigned RegisterTable::family_root(unsigned id)
             // PowerPC has two 64-bit registers over each 32-bit one: `X3`, and `S3` of the SPE register file, which
             // 64-bit PowerPC code does not use. The `X` register wins a tie.
             const bool prefer_x = m_triple.isPPC() && width == best_width && best != current
-                && llvm::StringRef(m_register_info.getName(super)).starts_with("X")
-                && !llvm::StringRef(m_register_info.getName(best)).starts_with("X");
+                && starts_with(llvm::StringRef(m_register_info.getName(super)), "X")
+                && !starts_with(llvm::StringRef(m_register_info.getName(best)), "X");
             if (width > best_width || (width == best_width && best == current) || prefer_x) {
                 best = super;
                 best_width = width;
@@ -164,8 +164,9 @@ uint32_t RegisterTable::width_bits(unsigned id)
             chosen = std::max<uint32_t>(chosen, register_class.getSizeInBits());
         }
     }
-    if (chosen == 0 && m_triple.isRISCV() && m_register_info.getName(id)[0] == 'X') {
-        // RISC-V's integer register classes have a size that depends on XLEN and LLVM's tables give none.
+    if (m_triple.isRISCV() && m_register_info.getName(id)[0] == 'X') {
+        // RISC-V's integer register classes have a size that depends on XLEN. LLVM 17 and later give none in the MC
+        // tables, and LLVM 15 and 16 give 32 whatever XLEN is, so the triple decides.
         const llvm::StringRef name = m_register_info.getName(id);
         if (name.find('_') == llvm::StringRef::npos) {
             return m_triple.isArch64Bit() ? 64 : 32;
@@ -237,15 +238,22 @@ AccessDirection direction_from_flags(const llvm::MCInstrDesc& desc)
     return AccessDirection::None;
 }
 
-StructuredBuilder::StructuredBuilder(const llvm::Target& target, const llvm::Triple& triple,
-    const llvm::MCRegisterInfo& register_info, const llvm::MCInstrInfo& instr_info, const llvm::MCSubtargetInfo& sti,
-    llvm::MCInstPrinter& printer)
-    : m_triple(triple)
+SharedTables::SharedTables(const llvm::Target& target, const llvm::Triple& triple,
+    const llvm::MCRegisterInfo& register_info, const llvm::MCInstrInfo& instr_info, llvm::MCInstPrinter& printer)
+    : triple(triple)
+    , analysis(target.createMCInstrAnalysis(&instr_info))
+    , regs(register_info, printer, this->triple)
+{
+}
+
+StructuredBuilder::StructuredBuilder(SharedTables& tables, const llvm::MCRegisterInfo& register_info,
+    const llvm::MCInstrInfo& instr_info, const llvm::MCSubtargetInfo& sti)
+    : m_triple(tables.triple)
     , m_instr_info(instr_info)
     , m_sti(sti)
     , m_register_info(register_info)
-    , m_analysis(target.createMCInstrAnalysis(&instr_info))
-    , m_regs(register_info, printer, triple)
+    , m_analysis(tables.analysis.get())
+    , m_regs(tables.regs)
 {
 }
 
@@ -264,7 +272,7 @@ StructuredInstruction StructuredBuilder::build(
 
     // The target's MCInstrAnalysis refines the descriptor's flags where the descriptor alone is wrong, f. i. ARM's
     // `pop {pc}`, which no flag marks as a return. Without an analysis object the descriptor stands alone.
-    const llvm::MCInstrAnalysis* analysis = m_analysis.get();
+    const llvm::MCInstrAnalysis* analysis = m_analysis;
     out.is_call = analysis != nullptr ? analysis->isCall(inst) : desc.isCall();
     out.is_return = analysis != nullptr ? analysis->isReturn(inst) : desc.isReturn();
     out.is_branch = analysis != nullptr ? analysis->isBranch(inst) : desc.isBranch();
@@ -289,11 +297,11 @@ StructuredInstruction StructuredBuilder::build(
     // register.
     const unsigned num_defs = desc.getNumDefs();
     const bool variadic_defs = desc.isVariadic() && desc.variadicOpsAreDefs();
-    const auto infos = desc.operands();
+    const unsigned info_count = desc.getNumOperands();
     out.operands.resize(inst.getNumOperands());
     for (unsigned index = 0; index < inst.getNumOperands(); ++index) {
         const llvm::MCOperand& operand = inst.getOperand(index);
-        const llvm::MCOperandInfo* info = index < infos.size() ? &infos[index] : nullptr;
+        const llvm::MCOperandInfo* info = index < info_count ? &operand_info_at(desc, index) : nullptr;
         StructuredOperand& result = out.operands[index];
         result.llvm_operand_type = info != nullptr ? info->OperandType : -1;
 

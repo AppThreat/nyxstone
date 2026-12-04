@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 
 namespace nyxstone::structured {
 
@@ -57,10 +58,10 @@ namespace {
 
     llvm::StringRef without_thumb_prefix(llvm::StringRef name)
     {
-        if (name.starts_with("t2")) {
+        if (starts_with(name, "t2")) {
             return name.drop_front(2);
         }
-        if (name.starts_with("sys")) {
+        if (starts_with(name, "sys")) {
             return name.drop_front(3);
         }
         if (name.size() > 1 && name[0] == 't' && std::isupper(static_cast<unsigned char>(name[1])) != 0) {
@@ -107,6 +108,14 @@ namespace {
         return static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(value)));
     }
 
+    // An immediate address offset. LLVM encodes `#-0` (a subtraction of zero, which the encoding can express) as
+    // INT32_MIN, and the address is the base itself.
+    int64_t offset_immediate(int64_t raw)
+    {
+        const int64_t value = sign_extend_32(raw);
+        return value == static_cast<int64_t>(INT32_MIN) ? 0 : value;
+    }
+
     bool name_is(const Context& ctx, const char* name) { return ctx.name == name; }
 
     // Load- and store-multiple, push and pop: base register and a list of registers.
@@ -114,12 +123,12 @@ namespace {
     {
         const bool is_push = bare == "PUSH";
         const bool is_pop = bare == "POP";
-        const bool is_ldm = bare.starts_with("LDM") || bare.starts_with("VLDM");
-        const bool is_stm = bare.starts_with("STM") || bare.starts_with("VSTM");
+        const bool is_ldm = starts_with(bare, "LDM") || starts_with(bare, "VLDM");
+        const bool is_stm = starts_with(bare, "STM") || starts_with(bare, "VSTM");
         if (!is_push && !is_pop && !is_ldm && !is_stm) {
             return false;
         }
-        const unsigned fixed = static_cast<unsigned>(ctx.desc.operands().size());
+        const unsigned fixed = ctx.desc.getNumOperands();
         const unsigned total = ctx.inst.getNumOperands();
         // The register list follows the predicate operands. LLVM describes its first register as an operand and the
         // rest as variadic operands, so the count comes from the operand list and not from the descriptor.
@@ -134,9 +143,9 @@ namespace {
             return false;
         }
         const uint32_t registers = total - list_start;
-        const bool doubles = bare.starts_with("VLDMD") || bare.starts_with("VSTMD");
+        const bool doubles = starts_with(bare, "VLDMD") || starts_with(bare, "VSTMD");
         // VLDMQ moves two doubles per Q register.
-        const uint32_t unit = bare.starts_with("VLDMQ") || bare.starts_with("VSTMQ") ? 16 : doubles ? 8 : 4;
+        const uint32_t unit = starts_with(bare, "VLDMQ") || starts_with(bare, "VSTMQ") ? 16 : doubles ? 8 : 4;
         const uint32_t width = registers * unit;
 
         MemoryAccess access;
@@ -163,20 +172,24 @@ namespace {
         }
         access.base = ctx.regs.get(base);
 
-        // Where the block starts, relative to the base register's value: IA at the base, IB one word above, DA so
-        // that the last word is at the base, DB below the base.
+        // Where the block starts, relative to the base register's value before any update: IA at the base, IB one
+        // word above, DA so that the last word is at the base, DB below the base.
+        const bool before = is_push || bare.find("DB") != llvm::StringRef::npos;
+        const bool after = bare.find("IB") != llvm::StringRef::npos;
         int64_t start = 0;
-        if (is_push || bare.find("DB") != llvm::StringRef::npos) {
+        if (before) {
             start = -static_cast<int64_t>(width);
         } else if (bare.find("DA") != llvm::StringRef::npos) {
             start = -static_cast<int64_t>(width) + 4;
-        } else if (bare.find("IB") != llvm::StringRef::npos) {
+        } else if (after) {
             start = 4;
         }
         access.displacement = start;
-        const bool updates = ctx.name.ends_with("_UPD") || is_push || is_pop;
+        // IB and DB step the address before each word, IA and DA after it. With writeback the base moves by the size
+        // of the block in the same direction.
+        const bool updates = ends_with(ctx.name, "_UPD") || is_push || is_pop;
         if (updates) {
-            access.writeback = start < 0 ? Writeback::PreIndex : Writeback::PostIndex;
+            access.writeback = (before || after) ? Writeback::PreIndex : Writeback::PostIndex;
         }
         for (uint32_t index = 0; index < registers; ++index) {
             set_operand_role(out, list_start + index, "register_list", 0);
@@ -192,8 +205,11 @@ namespace {
             operand.is_def = loads;
             operand.is_use = !loads;
             auto same = [&](const RegisterAccess& entry) { return entry.reg == operand.reg && !entry.implicit; };
-            // a register that is also the base stays where the base put it
+            // A register that is also the base stays a read, as the address. A load writes it as well.
             if (operand.reg == access.base) {
+                if (loads && std::none_of(out.regs_written.begin(), out.regs_written.end(), same)) {
+                    out.regs_written.push_back(RegisterAccess { operand.reg, false, false });
+                }
                 continue;
             }
             out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(), same), out.regs_read.end());
@@ -323,14 +339,14 @@ namespace {
             return;
         }
         // Coprocessor register moves carry the load and store flags and touch no address.
-        if (is_ordering_only(ctx) || bare.starts_with("MCR") || bare.starts_with("MRC")) {
+        if (is_ordering_only(ctx) || starts_with(bare, "MCR") || starts_with(bare, "MRC")) {
             out.memory_incomplete = false;
             return;
         }
 
         const Stem* stem = nullptr;
         for (const Stem& candidate : STEMS) {
-            if (bare.starts_with(candidate.text)) {
+            if (starts_with(bare, candidate.text)) {
                 stem = &candidate;
                 break;
             }
@@ -338,14 +354,14 @@ namespace {
         MemoryAccess access;
         if (stem == nullptr) {
             // VLD1..VLD4, VST1..VST4 and coprocessor transfers: address register known, size left open.
-            const unsigned fixed = static_cast<unsigned>(ctx.desc.operands().size());
+            const unsigned fixed = ctx.desc.getNumOperands();
             for (unsigned index = 0; index < fixed; ++index) {
                 if (ctx.is_memory_operand(index) && ctx.is_reg(index)) {
                     access.direction = direction_from_flags(ctx.desc);
                     access.base = ctx.regs.get(ctx.reg_id(index));
                     access.first_operand = static_cast<int32_t>(index);
                     access.operand_count = 1;
-                    access.decomposed = bare.starts_with("VLD") || bare.starts_with("VST");
+                    access.decomposed = starts_with(bare, "VLD") || starts_with(bare, "VST");
                     access.writeback
                         = ctx.name.find("wb") != llvm::StringRef::npos ? Writeback::PostIndex : Writeback::None;
                     set_operand_role(out, index, "base", 0);
@@ -355,7 +371,7 @@ namespace {
             // VLD1 and VST1 without a lane move whole vector registers, so the register's size is the access size. The
             // other structure forms de-interleave, and the opcode name does not give the element count: their size
             // stays open.
-            if ((bare.starts_with("VLD1") || bare.starts_with("VST1")) && bare.find("LN") == llvm::StringRef::npos
+            if ((starts_with(bare, "VLD1") || starts_with(bare, "VST1")) && bare.find("LN") == llvm::StringRef::npos
                 && bare.find("DUP") == llvm::StringRef::npos) {
                 for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
                     if (!ctx.is_reg(index) || ctx.is_memory_operand(index)) {
@@ -383,7 +399,7 @@ namespace {
         }
 
         // The memory-typed operands form one run.
-        const unsigned fixed = static_cast<unsigned>(ctx.desc.operands().size());
+        const unsigned fixed = ctx.desc.getNumOperands();
         unsigned start = fixed;
         unsigned length = 0;
         for (unsigned index = 0; index < fixed; ++index) {
@@ -405,8 +421,8 @@ namespace {
         const bool reg1 = length > 1 && ctx.is_reg(start + 1);
         const bool imm_last = ctx.is_imm(start + length - 1);
         const bool vfp = stem->text[0] == 'V';
-        const bool mode3 = bare.starts_with("LDRH") || bare.starts_with("LDRSH") || bare.starts_with("LDRSB")
-            || bare.starts_with("LDRD") || bare.starts_with("STRH") || bare.starts_with("STRD");
+        const bool mode3 = starts_with(bare, "LDRH") || starts_with(bare, "LDRSH") || starts_with(bare, "LDRSB")
+            || starts_with(bare, "LDRD") || starts_with(bare, "STRH") || starts_with(bare, "STRD");
         access.first_operand = static_cast<int32_t>(start);
         access.operand_count = static_cast<int32_t>(length);
         access.decomposed = true;
@@ -415,7 +431,7 @@ namespace {
         if (length == 1 && !reg0 && imm_last) {
             // `ldr rN, [pc, #imm]`: only the offset is an operand.
             access.base = ctx.regs.get(ctx.regs.find("PC"));
-            access.displacement = sign_extend_32(ctx.imm(start));
+            access.displacement = offset_immediate(ctx.imm(start));
             set_operand_role(out, start, "displacement", memory_index);
         } else if (length == 1 && reg0) {
             access.base = ctx.regs.get(ctx.reg_id(start));
@@ -429,7 +445,7 @@ namespace {
         } else if (length == 2 && reg0 && imm_last) {
             access.base = ctx.regs.get(ctx.reg_id(start));
             const int64_t raw = ctx.imm(start + 1);
-            int64_t displacement = sign_extend_32(raw);
+            int64_t displacement = offset_immediate(raw);
             if (vfp) {
                 const Packed packed = unpack_mode5(raw);
                 displacement = (packed.subtract ? -1 : 1) * packed.amount * (stem->width == 2 ? 2 : 4);
@@ -437,7 +453,7 @@ namespace {
                 displacement = raw * 4;
             } else if (name == "tLDRHi" || name == "tSTRHi") {
                 displacement = raw * 2;
-            } else if (name.starts_with("t2LDREX") || name.starts_with("t2STREX") || name.starts_with("t2LDAEX")) {
+            } else if (starts_with(name, "t2LDREX") || starts_with(name, "t2STREX") || starts_with(name, "t2LDAEX")) {
                 displacement = raw * 4;
             }
             access.displacement = displacement;
@@ -448,7 +464,7 @@ namespace {
             const int64_t raw = ctx.imm(start + 2);
             const unsigned offset_reg = ctx.reg_id(start + 1);
             set_operand_role(out, start, "base", memory_index);
-            if (name.starts_with("t2")) {
+            if (starts_with(name, "t2")) {
                 // t2LDRs: [Rn, Rm, lsl #n]
                 access.index = ctx.regs.get(offset_reg);
                 access.index_extend = "lsl";

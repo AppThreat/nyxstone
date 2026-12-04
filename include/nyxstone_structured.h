@@ -15,7 +15,8 @@ struct RegisterRef {
     /// The name as the instruction printer writes it, f. i. `rax`, `w0`, `a0`.
     std::string asm_name;
     /// The architectural register that holds this one, found by following the super-registers to the top.
-    /// `EAX`, `AX` and `AL` all give `RAX`, and `W0` gives `X0`. With the SVE extension on, `D0` and `Q0` give `Z0`.
+    /// `EAX`, `AX` and `AL` all give `RAX`, and `W0` gives `X0`. On AArch64 `D0` and `Q0` give `Z0`, whatever
+    /// features are on: the register tables always hold the SVE registers.
     std::string family;
     /// The size of the register in bits, 0 when LLVM's tables do not give one.
     uint32_t width_bits = 0;
@@ -106,6 +107,9 @@ struct MemoryAccess {
     std::string index_extend;
     /// A shift applied to the index register, in bits. For `ldr x0, [x1, x2, lsl #3]` this is 3 and `scale` is 8.
     uint32_t index_shift = 0;
+    /// For a load- or store-multiple (ARM `ldm`, `stm`, `push`, `pop`), `displacement` is where the block starts
+    /// relative to the base before any update, and `writeback` says whether the base moves before (`IB`, `DB`) or after
+    /// (`IA`, `DA`) the words are stepped through.
     Writeback writeback = Writeback::None;
     /// The number of bytes the access touches. 0 when the target's tables and opcode names do not give it, and for
     /// accesses whose size depends on a run-time vector length.

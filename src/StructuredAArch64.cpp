@@ -35,7 +35,7 @@ namespace {
 
     bool strip_suffix(llvm::StringRef& text, llvm::StringRef suffix)
     {
-        if (text.ends_with(suffix)) {
+        if (ends_with(text, suffix)) {
             text = text.drop_back(suffix.size());
             return true;
         }
@@ -76,7 +76,7 @@ namespace {
                   { "LDR", false, false, AccessDirection::Read }, { "STR", false, false, AccessDirection::Write } };
         Form form;
         for (const Stem& stem : STEMS) {
-            if (!name.starts_with(stem.text)) {
+            if (!starts_with(name, stem.text)) {
                 continue;
             }
             llvm::StringRef rest = name.drop_front(llvm::StringRef(stem.text).size());
@@ -146,7 +146,7 @@ namespace {
             { "CAS", AccessDirection::ReadWrite } };
         Form form;
         for (const Stem& stem : STEMS) {
-            if (!name.starts_with(stem.text)) {
+            if (!starts_with(name, stem.text)) {
                 continue;
             }
             llvm::StringRef rest = name.drop_front(llvm::StringRef(stem.text).size());
@@ -156,7 +156,7 @@ namespace {
                 form.writeback = Writeback::PreIndex;
             }
             const llvm::StringRef stem_name(stem.text);
-            const bool pair = stem_name.ends_with("XP") || stem_name == "CASP";
+            const bool pair = ends_with(stem_name, "XP") || stem_name == "CASP";
             // The type is the last letter. A and L before it mark acquire and release.
             if (rest.empty()) {
                 return Form {};
@@ -201,10 +201,10 @@ namespace {
     {
         Form form;
         llvm::StringRef rest;
-        if (name.starts_with("LDAPUR")) {
+        if (starts_with(name, "LDAPUR")) {
             rest = name.drop_front(6);
             form.direction = AccessDirection::Read;
-        } else if (name.starts_with("STLUR")) {
+        } else if (starts_with(name, "STLUR")) {
             rest = name.drop_front(5);
             form.direction = AccessDirection::Write;
         } else {
@@ -238,26 +238,27 @@ namespace {
     uint32_t structure_width(llvm::StringRef name, bool& post)
     {
         post = strip_suffix(name, "_POST");
-        if (name.size() < 4 || (!name.starts_with("LD") && !name.starts_with("ST")) || name[2] < '1' || name[2] > '4') {
+        if (name.size() < 4 || (!starts_with(name, "LD") && !starts_with(name, "ST")) || name[2] < '1'
+            || name[2] > '4') {
             return 0;
         }
         const uint32_t count = static_cast<uint32_t>(name[2] - '0');
         llvm::StringRef rest = name.drop_front(3);
         uint32_t registers = 0;
-        if (rest.starts_with("One")) {
+        if (starts_with(rest, "One")) {
             registers = 1;
             rest = rest.drop_front(3);
-        } else if (rest.starts_with("Two")) {
+        } else if (starts_with(rest, "Two")) {
             registers = 2;
             rest = rest.drop_front(3);
-        } else if (rest.starts_with("Three")) {
+        } else if (starts_with(rest, "Three")) {
             registers = 3;
             rest = rest.drop_front(5);
-        } else if (rest.starts_with("Four")) {
+        } else if (starts_with(rest, "Four")) {
             registers = 4;
             rest = rest.drop_front(4);
         }
-        if (registers != 0 && rest.starts_with("v")) {
+        if (registers != 0 && starts_with(rest, "v")) {
             // whole-vector form: `v16b`, `v8h`, `v2d`
             const llvm::StringRef lanes = rest.drop_front(1).drop_back(1);
             uint32_t lane_count = 0;
@@ -268,13 +269,13 @@ namespace {
             const uint32_t element_bytes = element == 'b' ? 1 : element == 'h' ? 2 : element == 's' ? 4 : 8;
             return registers * lane_count * element_bytes;
         }
-        if (registers == 0 && rest.starts_with("R") && rest.size() > 2 && rest[1] == 'v') {
+        if (registers == 0 && starts_with(rest, "R") && rest.size() > 2 && rest[1] == 'v') {
             // replicate: one element per structure member
             const char element = rest.back();
             const uint32_t element_bytes = element == 'b' ? 1 : element == 'h' ? 2 : element == 's' ? 4 : 8;
             return count * element_bytes;
         }
-        if (registers == 0 && rest.starts_with("i")) {
+        if (registers == 0 && starts_with(rest, "i")) {
             // single lane: `i8`, `i16`, `i32`, `i64`
             uint32_t bits = 0;
             if (rest.drop_front(1).getAsInteger(10, bits) || bits == 0) {
@@ -386,6 +387,11 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         } else if (form.no_offset && !form.has_trailing_imm) {
             const unsigned base = last_register_before(ctx, count);
             if (base != static_cast<unsigned>(-1)) {
+                // RCPC3 `stlr w0, [x1, #-4]!` moves the base down by the access size first; the offset is implied by
+                // the opcode and is no operand. The post-indexed `ldapr w0, [x1], #4` reaches the base itself.
+                if (access.writeback == Writeback::PreIndex) {
+                    access.displacement = -static_cast<int64_t>(access.width_bytes);
+                }
                 access.base = ctx.regs.get(ctx.reg_id(base));
                 access.first_operand = static_cast<int32_t>(base);
                 access.operand_count = 1;
