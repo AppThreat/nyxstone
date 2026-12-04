@@ -1,0 +1,228 @@
+// MIPS memory accesses and delay slots.
+//
+// LLVM marks the base register and the offset of a MIPS address with the memory operand type, or the base and
+// index registers of the indexed floating-point forms. The access size is in the opcode name, whose stem is the
+// assembler mnemonic with the encoding family as a suffix (`LW_MM`, `LW64`, `LwRxSpImmX16`).
+
+#include "StructuredTarget.h"
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <llvm/MC/MCInstrAnalysis.h>
+#pragma GCC diagnostic pop
+
+#include <cctype>
+#include <string>
+#include <unordered_map>
+
+namespace nyxstone::structured {
+
+namespace {
+    struct Stem {
+        const char* name;
+        uint32_t width;
+        AccessDirection direction;
+    };
+
+    const std::unordered_map<std::string, Stem>& stems()
+    {
+        static const std::unordered_map<std::string, Stem> TABLE = [] {
+            std::unordered_map<std::string, Stem> table;
+            const Stem entries[] = { { "LB", 1, AccessDirection::Read }, { "LBu", 1, AccessDirection::Read },
+                { "LH", 2, AccessDirection::Read }, { "LHu", 2, AccessDirection::Read },
+                { "LW", 4, AccessDirection::Read }, { "LWu", 4, AccessDirection::Read },
+                { "LD", 8, AccessDirection::Read }, { "LL", 4, AccessDirection::Read },
+                { "LLD", 8, AccessDirection::Read }, { "LWL", 4, AccessDirection::Read },
+                { "LWR", 4, AccessDirection::Read }, { "LDL", 8, AccessDirection::Read },
+                { "LDR", 8, AccessDirection::Read }, { "LWPC", 4, AccessDirection::Read },
+                { "LWUPC", 4, AccessDirection::Read }, { "LDPC", 8, AccessDirection::Read },
+                { "LWSP", 4, AccessDirection::Read }, { "LWGP", 4, AccessDirection::Read },
+                { "LBU", 1, AccessDirection::Read }, { "LHU", 2, AccessDirection::Read },
+                { "SB", 1, AccessDirection::Write }, { "SH", 2, AccessDirection::Write },
+                { "SW", 4, AccessDirection::Write }, { "SD", 8, AccessDirection::Write },
+                { "SC", 4, AccessDirection::Write }, { "SCD", 8, AccessDirection::Write },
+                { "SWL", 4, AccessDirection::Write }, { "SWR", 4, AccessDirection::Write },
+                { "SDL", 8, AccessDirection::Write }, { "SDR", 8, AccessDirection::Write },
+                { "SWSP", 4, AccessDirection::Write }, { "LWC1", 4, AccessDirection::Read },
+                { "LDC1", 8, AccessDirection::Read }, { "SWC1", 4, AccessDirection::Write },
+                { "SDC1", 8, AccessDirection::Write }, { "LWC2", 4, AccessDirection::Read },
+                { "LDC2", 8, AccessDirection::Read }, { "SWC2", 4, AccessDirection::Write },
+                { "SDC2", 8, AccessDirection::Write }, { "LWXC1", 4, AccessDirection::Read },
+                { "LDXC1", 8, AccessDirection::Read }, { "LUXC1", 8, AccessDirection::Read },
+                { "SWXC1", 4, AccessDirection::Write }, { "SDXC1", 8, AccessDirection::Write },
+                { "SUXC1", 8, AccessDirection::Write }, { "LBX", 1, AccessDirection::Read },
+                { "LBUX", 1, AccessDirection::Read }, { "LHX", 2, AccessDirection::Read },
+                { "LHUX", 2, AccessDirection::Read }, { "LWX", 4, AccessDirection::Read },
+                // MIPS16 spells the stem in mixed case before the operand description
+                { "Lb", 1, AccessDirection::Read }, { "Lbu", 1, AccessDirection::Read },
+                { "Lh", 2, AccessDirection::Read }, { "Lhu", 2, AccessDirection::Read },
+                { "Lw", 4, AccessDirection::Read }, { "Sb", 1, AccessDirection::Write },
+                { "Sh", 2, AccessDirection::Write }, { "Sw", 4, AccessDirection::Write } };
+            for (const Stem& entry : entries) {
+                table.emplace(entry.name, entry);
+            }
+            return table;
+        }();
+        return TABLE;
+    }
+
+    // Takes the stem out of an opcode name: `LW_MM` and `LW16_MM` give `LW`, `LwRxSpImmX16` gives `Lw`.
+    const Stem* find_stem(llvm::StringRef name)
+    {
+        if ((starts_with(name, "LD_") || starts_with(name, "ST_")) && name.size() == 4) {
+            static const Stem MSA_LOAD { "LD_", 16, AccessDirection::Read };
+            static const Stem MSA_STORE { "ST_", 16, AccessDirection::Write };
+            return name[0] == 'L' ? &MSA_LOAD : &MSA_STORE;
+        }
+        std::string text = name.str();
+        if (text.size() > 3 && text.compare(text.size() - 3, 3, "X16") == 0) {
+            // MIPS16: the stem is the first one or two letters after L or S: Lw, Lb, Lbu, Sw ...
+            for (size_t length : { size_t { 3 }, size_t { 2 } }) {
+                const auto found = stems().find(text.substr(0, length));
+                if (found != stems().end() && text.size() > length
+                    && std::isupper(static_cast<unsigned char>(text[length])) != 0) {
+                    return &found->second;
+                }
+            }
+            return nullptr;
+        }
+        const size_t underscore = text.find('_');
+        if (underscore != std::string::npos) {
+            text.resize(underscore);
+        }
+        for (const char* suffix : { "64", "16", "R6" }) {
+            const size_t length = std::char_traits<char>::length(suffix);
+            if (text.size() > length && text.compare(text.size() - length, length, suffix) == 0
+                && stems().find(text) == stems().end()) {
+                text.resize(text.size() - length);
+            }
+        }
+        const auto found = stems().find(text);
+        return found == stems().end() ? nullptr : &found->second;
+    }
+} // namespace
+
+void decode_mips(Context& ctx, StructuredInstruction& out)
+{
+    const llvm::StringRef name = ctx.name;
+    if (starts_with(name, "BREAK") || starts_with(name, "SDBBP") || starts_with(name, "TEQ") || starts_with(name, "TNE")
+        || starts_with(name, "TGE") || starts_with(name, "TLT") || starts_with(name, "Break")) {
+        out.is_trap = true;
+        note_target_code(out, "flag:trap");
+    }
+    if (starts_with(name, "SYSCALL")) {
+        out.is_syscall = true;
+        note_target_code(out, "flag:syscall");
+    }
+    // `jr $ra` is the return, and LLVM has a separate pseudo-instruction for it that the disassembler never makes.
+    if (!out.is_return && (starts_with(name, "JR") || starts_with(name, "JALR")) && !starts_with(name, "JRADD")) {
+        bool reads_ra = false;
+        for (const RegisterAccess& read : out.regs_read) {
+            reads_ra = reads_ra || (!read.implicit && (read.reg.name == "RA" || read.reg.name == "RA_64"));
+        }
+        bool links = false;
+        for (const RegisterAccess& written : out.regs_written) {
+            links = links || (!written.implicit && written.reg.name != "ZERO" && written.reg.name != "ZERO_64");
+        }
+        if (reads_ra && !links) {
+            out.is_return = true;
+            out.is_indirect_branch = false;
+            note_target_code(out, "flag:return");
+        }
+    }
+
+    // The instruction after a branch or jump with a delay slot executes before the branch takes effect.
+    out.in_delay_slot = ctx.state.delay_slot_pending;
+    if (out.in_delay_slot) {
+        note_target_code(out, "delay_slot");
+    }
+    ctx.state.delay_slot_pending = out.has_delay_slot;
+
+    if (!out.may_load && !out.may_store) {
+        return;
+    }
+
+    MemoryAccess access;
+    const Stem* stem = find_stem(ctx.name);
+    if (stem != nullptr) {
+        access.direction = stem->direction;
+        access.width_bytes = stem->width;
+        access.width_source = "opcode";
+    } else {
+        access.direction = direction_from_flags(ctx.desc);
+    }
+
+    const unsigned operand_total = ctx.inst.getNumOperands();
+    if (ctx.name.find("WM") != llvm::StringRef::npos && operand_total >= 3 && ctx.is_reg(operand_total - 2)
+        && ctx.is_imm(operand_total - 1)) {
+        // microMIPS LWM and SWM: the registers to move first, then the base and the offset, and none of it is typed.
+        const unsigned base = operand_total - 2;
+        const uint32_t registers = base - ctx.desc.getNumDefs();
+        access.base = ctx.regs.get(ctx.reg_id(base));
+        access.displacement = ctx.imm(base + 1);
+        access.width_bytes = registers * 4;
+        access.width_source = "list";
+        access.first_operand = static_cast<int32_t>(base);
+        access.operand_count = 2;
+        access.decomposed = true;
+        set_operand_role(out, base, "base", 0);
+        set_operand_role(out, base + 1, "displacement", 0);
+        out.memory.push_back(std::move(access));
+        return;
+    }
+    if (ends_with(ctx.name, "XC1") && operand_total == 3 && ctx.is_reg(1) && ctx.is_reg(2)) {
+        // Indexed floating-point loads and stores: the data register, the base and the index, none of them typed.
+        access.base = ctx.regs.get(ctx.reg_id(1));
+        access.index = ctx.regs.get(ctx.reg_id(2));
+        access.first_operand = 1;
+        access.operand_count = 2;
+        access.decomposed = stem != nullptr;
+        set_operand_role(out, 1, "base", 0);
+        set_operand_role(out, 2, "index", 0);
+        out.memory.push_back(std::move(access));
+        return;
+    }
+
+    // The memory-typed operands: `[base, offset]` or `[base, index]`.
+    const unsigned fixed = ctx.desc.getNumOperands();
+    int last = -1;
+    unsigned memory_operands = 0;
+    for (unsigned index = 0; index < fixed; ++index) {
+        if (ctx.is_memory_operand(index)) {
+            last = static_cast<int>(index);
+            ++memory_operands;
+        }
+    }
+    if (last >= 1 && ctx.is_imm(last) && ctx.is_reg(last - 1)) {
+        const unsigned base = static_cast<unsigned>(last - 1);
+        access.base = ctx.regs.get(ctx.reg_id(base));
+        access.displacement = ctx.imm(last);
+        access.first_operand = static_cast<int32_t>(base);
+        access.operand_count = 2;
+        access.decomposed = stem != nullptr;
+        set_operand_role(out, base, "base", 0);
+        set_operand_role(out, last, "displacement", 0);
+    } else if (last >= 1 && ctx.is_reg(last) && ctx.is_reg(last - 1)) {
+        access.base = ctx.regs.get(ctx.reg_id(last - 1));
+        access.index = ctx.regs.get(ctx.reg_id(last));
+        access.first_operand = last - 1;
+        access.operand_count = 2;
+        access.decomposed = stem != nullptr;
+        set_operand_role(out, last - 1, "base", 0);
+        set_operand_role(out, last, "index", 0);
+    } else if (last == 0 && ctx.is_imm(0) && stem != nullptr) {
+        // No register-based address: a PC-relative load (`LWPC`) has an offset only.
+        access.pc_relative = true;
+        access.displacement = ctx.imm(0);
+        access.first_operand = 0;
+        access.operand_count = 1;
+        access.decomposed = true;
+        set_operand_role(out, 0, "displacement", 0);
+    } else if (memory_operands == 0 && is_ordering_only(ctx)) {
+        out.memory_incomplete = false;
+        return;
+    }
+    out.memory.push_back(std::move(access));
+}
+
+} // namespace nyxstone::structured

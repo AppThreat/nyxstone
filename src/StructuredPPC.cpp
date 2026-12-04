@@ -1,0 +1,158 @@
+// PowerPC memory accesses.
+//
+// LLVM marks the address operands of PowerPC loads and stores with the memory operand type: a displacement and a
+// base register for the D and DS forms, two registers for the indexed X forms. The base register is `ZERO` when
+// the instruction means the value 0. The access size is the opcode name's, and the update forms (`LWZU`, `STDUX`)
+// write the computed address back to the base register.
+
+#include "StructuredTarget.h"
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <llvm/MC/MCInstrAnalysis.h>
+#pragma GCC diagnostic pop
+
+#include <string>
+#include <unordered_map>
+
+namespace nyxstone::structured {
+
+namespace {
+    // Each entry names a base opcode. The update form adds `U` for the D forms (`LWZ` to `LWZU`) and `UX` for the X
+    // forms (`LWZX` to `LWZUX`). The G8RC variants end in `8` (`LWZ8`).
+    const std::unordered_map<std::string, uint32_t>& widths()
+    {
+        static const std::unordered_map<std::string, uint32_t> TABLE = { // D and DS forms
+            { "LBZ", 1 }, { "LHZ", 2 }, { "LHA", 2 }, { "LWZ", 4 }, { "LWA", 4 }, { "LD", 8 }, { "LQ", 16 },
+            { "LFS", 4 }, { "LFD", 8 }, { "LXV", 16 }, { "LXSD", 8 }, { "LXSSP", 4 }, { "STB", 1 }, { "STH", 2 },
+            { "STW", 4 }, { "STD", 8 }, { "STQ", 16 }, { "STFS", 4 }, { "STFD", 8 }, { "STXV", 16 }, { "STXSD", 8 },
+            { "STXSSP", 4 },
+            // X forms
+            { "LBZX", 1 }, { "LHZX", 2 }, { "LHAX", 2 }, { "LWZX", 4 }, { "LWAX", 4 }, { "LDX", 8 }, { "LFSX", 4 },
+            { "LFDX", 8 }, { "LXSDX", 8 }, { "LXSSPX", 4 }, { "LXVX", 16 }, { "LXVD2X", 16 }, { "LXVW4X", 16 },
+            { "LXVH8X", 16 }, { "LXVB16X", 16 }, { "LXVDSX", 8 }, { "LVX", 16 }, { "LVXL", 16 }, { "LVEBX", 1 },
+            { "LVEHX", 2 }, { "LVEWX", 4 }, { "LDBRX", 8 }, { "LWBRX", 4 }, { "LHBRX", 2 }, { "LDARX", 8 },
+            { "LWARX", 4 }, { "LHARX", 2 }, { "LBARX", 1 }, { "LFIWAX", 4 }, { "LFIWZX", 4 }, { "STBX", 1 },
+            { "STHX", 2 }, { "STWX", 4 }, { "STDX", 8 }, { "STFSX", 4 }, { "STFDX", 8 }, { "STXSDX", 8 },
+            { "STXSSPX", 4 }, { "STXVX", 16 }, { "STXVD2X", 16 }, { "STXVW4X", 16 }, { "STXVH8X", 16 },
+            { "STXVB16X", 16 }, { "STVX", 16 }, { "STVXL", 16 }, { "STVEBX", 1 }, { "STVEHX", 2 }, { "STVEWX", 4 },
+            { "STDBRX", 8 }, { "STWBRX", 4 }, { "STHBRX", 2 }, { "STDCX", 8 }, { "STWCX", 4 }, { "STHCX", 2 },
+            { "STBCX", 1 }, { "STFIWX", 4 },
+            // update X forms that are not the plain name plus `UX`
+            { "LBZUX", 1 }, { "LHZUX", 2 }, { "LHAUX", 2 }, { "LWZUX", 4 }, { "LWAUX", 4 }, { "LDUX", 8 },
+            { "LFSUX", 4 }, { "LFDUX", 8 }, { "STBUX", 1 }, { "STHUX", 2 }, { "STWUX", 4 }, { "STDUX", 8 },
+            { "STFSUX", 4 }, { "STFDUX", 8 }
+        };
+        return TABLE;
+    }
+
+    struct Resolved {
+        uint32_t width = 0;
+        bool update = false;
+    };
+
+    Resolved resolve(llvm::StringRef name)
+    {
+        std::string text = name.str();
+        if (!text.empty() && text.back() == '8') {
+            text.pop_back();
+        }
+        const auto& table = widths();
+        auto found = table.find(text);
+        if (found != table.end()) {
+            return { found->second, text.size() > 2 && ends_with(llvm::StringRef(text), "UX") };
+        }
+        // D-form update: LWZU, STDU, LFDU
+        if (text.size() > 2 && text.back() == 'U') {
+            found = table.find(text.substr(0, text.size() - 1));
+            if (found != table.end()) {
+                return { found->second, true };
+            }
+        }
+        return {};
+    }
+} // namespace
+
+void decode_ppc(Context& ctx, StructuredInstruction& out)
+{
+    if (name_in(ctx.name, { "TRAP", "TW", "TWI", "TD", "TDI" })) {
+        out.is_trap = true;
+        if (!ctx.desc.isTrap()) {
+            note_target_code(out, "flag:trap");
+        }
+    }
+    if (ctx.name == "SC") {
+        out.is_syscall = true;
+        note_target_code(out, "flag:syscall");
+    }
+
+    if (!out.may_load && !out.may_store) {
+        return;
+    }
+
+    MemoryAccess access;
+    access.direction = direction_from_flags(ctx.desc);
+    const Resolved resolved = resolve(ctx.name);
+    if (resolved.width != 0) {
+        access.width_bytes = resolved.width;
+        access.width_source = "opcode";
+        access.writeback = resolved.update ? Writeback::PreIndex : Writeback::None;
+    }
+
+    // The run of memory-typed operands: [displacement, base] or [base, index].
+    const unsigned fixed = ctx.desc.getNumOperands();
+    unsigned start = fixed;
+    unsigned length = 0;
+    for (unsigned index = 0; index < fixed; ++index) {
+        if (ctx.is_memory_operand(index)) {
+            if (length == 0) {
+                start = index;
+            }
+            ++length;
+        } else if (length != 0) {
+            break;
+        }
+    }
+    auto register_or_none = [&](unsigned index) -> RegisterRef {
+        const unsigned reg = ctx.reg_id(index);
+        const llvm::StringRef reg_name = ctx.regs.info().getName(reg);
+        if (reg == 0 || reg_name == "ZERO" || reg_name == "ZERO8") {
+            return RegisterRef {};
+        }
+        return ctx.regs.get(reg);
+    };
+    // MFSPR and MTSPR carry the load flag in LLVM's tables and touch no address.
+    if (length == 0 && (is_ordering_only(ctx) || name_in(ctx.name, { "MFSPR", "MTSPR", "MFSPR8", "MTSPR8" }))) {
+        out.memory_incomplete = false;
+        return;
+    }
+    if (length == 2 && ctx.is_imm(start) && ctx.is_reg(start + 1)) {
+        // D-form displacements arrive as unsigned 16-bit values, DS-form ones already signed.
+        int64_t displacement = ctx.imm(start);
+        if (displacement >= 0x8000 && displacement <= 0xffff) {
+            displacement -= 0x10000;
+        }
+        access.displacement = displacement;
+        access.base = register_or_none(start + 1);
+        access.first_operand = static_cast<int32_t>(start);
+        access.operand_count = 2;
+        access.decomposed = resolved.width != 0;
+        set_operand_role(out, start, "displacement", 0);
+        set_operand_role(out, start + 1, "base", 0);
+        if (!access.base.valid()) {
+            access.has_address = true;
+            access.address = static_cast<uint64_t>(access.displacement);
+        }
+    } else if (length == 2 && ctx.is_reg(start) && ctx.is_reg(start + 1)) {
+        access.base = register_or_none(start);
+        access.index = register_or_none(start + 1);
+        access.first_operand = static_cast<int32_t>(start);
+        access.operand_count = 2;
+        access.decomposed = resolved.width != 0;
+        set_operand_role(out, start, "base", 0);
+        set_operand_role(out, start + 1, "index", 0);
+    }
+    out.memory.push_back(std::move(access));
+}
+
+} // namespace nyxstone::structured

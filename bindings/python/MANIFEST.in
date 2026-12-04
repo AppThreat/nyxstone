@@ -1,1 +1,3 @@
 graft nyxstone-cpp
+graft ci
+graft tests

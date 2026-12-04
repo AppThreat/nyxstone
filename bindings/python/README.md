@@ -1,31 +1,64 @@
-# Nyxstone Python bindings
+# appthreat-nyxstone
 
-[![PyPI](https://img.shields.io/pypi/v/nyxstone.svg?release=0.1.9)](https://pypi.org/project/nyxstone)
-[![Github Python CI Badge](https://github.com/emproof-com/nyxstone/actions/workflows/python.yml/badge.svg)](https://github.com/emproof-com/nyxstone/actions/workflows/python.yml)
+Python bindings for [nyxstone](https://github.com/emproof-com/nyxstone), the assembler and disassembler built on LLVM,
+from the AppThreat fork at [AppThreat/nyxstone](https://github.com/AppThreat/nyxstone).
+
+The fork adds to upstream nyxstone:
+
+- `disassemble_to_structured`, which returns for each instruction what LLVM's machine-code layer knows about it: the
+  opcode, control-flow flags, typed operands, the registers read and written (implicit ones included), branch targets
+  and memory accesses split into base, index, scale, displacement and width. See [Structured disassembly](#structured-disassembly).
+- Wheels for Linux (glibc and musl), macOS and Windows that carry a statically linked LLVM 20, so installing the package
+  needs no LLVM and no compiler.
+- A binding written with nanobind. One wheel per platform covers CPython 3.12 and later (stable ABI); CPython 3.10 and
+  3.11 have their own wheels.
+
+The distribution is called `appthreat-nyxstone`, but it installs the same import names as upstream: `nyxstone` and the
+compiled module `nyxstone_cpp`. Code written for upstream's Python binding keeps working without a change to its imports.
+**Do not install it next to upstream's `nyxstone` package.** Both write `nyxstone/__init__.py` and the `nyxstone_cpp`
+module into site-packages, and pip does not warn about it. Uninstall `nyxstone` first (`pip uninstall nyxstone`), and
+make sure nothing else in the environment depends on it.
 
 ## Installation
 
-Building the bindings requires LLVM with a major version in **15-20** installed on your system. `setup.py` resolves LLVM by running `$NYXSTONE_LLVM_PREFIX/bin/llvm-config` if `NYXSTONE_LLVM_PREFIX` is set, otherwise `llvm-config` on `$PATH`.
-
-Install the published wheel from PyPI:
-
 ```sh
-pip install nyxstone
+pip install appthreat-nyxstone
 ```
 
-Or build and install from source (run from the `bindings/python` directory):
+The package has no dependencies. The wheels are for CPython 3.10 and later on:
 
-```sh
-pip install .
+| Platform | Architectures |
+| --- | --- |
+| Linux, glibc (manylinux_2_28) | x86-64, aarch64 |
+| Linux, musl (musllinux_1_2) | x86-64, aarch64 |
+| macOS | arm64 (macOS 11 and later), x86-64 (macOS 10.15 and later) |
+| Windows | x86-64 (needs the Visual C++ 2015 to 2022 runtime, which a python.org install brings) |
+
+The package and the LLVM version it is linked with are available at run time:
+
+```python
+import nyxstone
+
+nyxstone.__version__   # '0.2.0'
+nyxstone.llvm_version  # '20.1.8'
 ```
 
-On Arch Linux (and other distros that mark the system Python as externally managed), do this inside a virtualenv:
+### Building from source
+
+Wheels are the only distribution: no source distribution is published. To build one yourself you need a C++17 compiler,
+nanobind, and LLVM with a major version in **15-20** that has its static libraries. `setup.py` finds LLVM by running
+`$NYXSTONE_LLVM_PREFIX/bin/llvm-config`, or `llvm-config` on `$PATH`. Where there is no `llvm-config` (the libraries
+that `ci/build-llvm.sh` builds), set `NYXSTONE_LLVM_PREFIX` to a directory with `include/` and `lib/`. The official LLVM
+20 release archives cannot be linked: the Linux and macOS ones hold LTO bitcode, and the Windows one mixes two C
+runtimes. `ci/build-llvm.sh` builds the libraries from the LLVM sources instead.
+
+The extension sources are symlinks into the top of the repository, so build from the repository root:
 
 ```sh
-python -m venv env
-source env/bin/activate    # or activate.fish / activate.zsh
-pip install .              # or `pip install nyxstone`
+NYXSTONE_LLVM_PREFIX=/opt/homebrew/opt/llvm@20 pip install ./bindings/python
 ```
+
+On Arch Linux (and other distros that mark the system Python as externally managed), do this inside a virtualenv.
 
 ## Example
 
@@ -70,18 +103,50 @@ assert nyxstone.disassemble([0x48, 0x31, 0xc0, 0x48, 0x01, 0xd8], 0x1000, 0) == 
 assert nyxstone.disassemble([0x48, 0x31, 0xc0, 0x48, 0x01, 0xd8], 0x1000, 1) == "xor rax, rax\n"
 ```
 
-## Building
+## Structured disassembly
 
-To build without installing:
+`disassemble_to_structured` returns, for each instruction, what LLVM's machine-code layer knows about it beyond the
+text. It leaves `disassemble` and `disassemble_to_instructions` as they are.
 
-```sh
-python setup.py build
+```python
+from nyxstone import Nyxstone
+
+nyx = Nyxstone("aarch64-linux-gnu")
+insn = nyx.disassemble_to_structured([0xfd, 0x7b, 0xbe, 0xa9], 0x108a8)[0]  # stp x29, x30, [sp, #-32]!
+insn.opcode_name                                  # 'STPXpre'
+insn.kind.name                                    # 'Other' (also Call, IndirectCall, Return, Branch, ConditionalBranch, IndirectBranch, Trap)
+[r.reg.asm_name for r in insn.regs_read]          # ['x29', 'x30', 'sp']
+[r.reg.asm_name for r in insn.regs_written]       # ['sp']
+mem = insn.memory[0]
+(mem.direction.name, mem.base.asm_name, mem.displacement, mem.width_bytes, mem.writeback.name)
+# ('Write', 'sp', -32, 16, 'PreIndex')
 ```
 
-## Packaging
+Each result carries:
 
-To produce a sdist / wheel:
+- the opcode name, the control-flow flags (`is_call`, `is_return`, `is_branch`, `is_conditional_branch`,
+  `is_indirect_branch`, `is_barrier`, `is_trap`, `is_syscall`, `may_load`, `may_store`, `has_delay_slot`,
+  `is_predicable`) and the direct branch target where there is one;
+- the operands in LLVM's order, each with its kind (register, immediate, PC-relative), whether it is a definition or a
+  use, and its role in a memory access (`base`, `index`, `scale`, `displacement`, `segment`, `register_list`, ...);
+- the registers read and written, explicit ones first and then LLVM's implicit ones, each with the architectural
+  register that holds it (`eax` and `al` give `RAX`, `w0` gives `X0`) and its width;
+- the memory accesses, each split into base, index, scale, displacement, segment, direction, writeback and width in
+  bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand` or `list`);
+- for 32-bit ARM the condition code and the position in a Thumb IT block, and for MIPS whether the instruction sits in
+  a delay slot;
+- `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so
+  that a consumer can tell the two apart.
+
+`memory_incomplete` is set when an opcode loads or stores and this library does not decompose its address. The
+zero register (`xzr`, MIPS `$zero`, RISC-V `x0`) and x86's `eiz` never appear in the register lists. `structured_to_dict`
+turns a result into plain data.
+
+## Building wheels
+
+`bindings/python/pyproject.toml` holds the cibuildwheel configuration, and `ci/` the scripts that install a static LLVM
+inside the build containers. `.github/workflows/wheels.yml` runs the whole matrix. From the repository root:
 
 ```sh
-python -m build
+cibuildwheel --platform linux bindings/python
 ```

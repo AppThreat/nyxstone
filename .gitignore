@@ -10,3 +10,7 @@ docs/
 # language server files
 .cache/
 compile_commands.json
+
+# Python packaging
+*.egg-info/
+wheelhouse/

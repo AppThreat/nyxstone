@@ -1,0 +1,758 @@
+"""Tests for the structured disassembly result.
+
+Most cases are instructions taken from a build of the blint memory-safety corpus. The comment on each such case names
+the build (toolchain/target/profile) and the file, and the address of the instruction in it. The cases in the section
+"Edge cases of the address forms" are encodings written for the test, each named by its text. The expected values are
+read off the instruction's text and the architecture manual, and not copied from this library's own output.
+
+Run with `pytest bindings/python/tests/test_structured.py` or `python bindings/python/tests/test_structured.py`.
+"""
+
+from nyxstone import Nyxstone, structured_to_dict
+
+# Feature strings the corpus consumers decode these architectures with.
+AARCH64_FEATURES = "+v9.5a,+lse,+rcpc,+crc,+aes,+sha2,+sve,+sve2"
+RISCV_FEATURES = "+m,+a,+f,+d,+c,+zicsr,+zifencei"
+
+
+def decode(triple, features, address, hex_bytes, count=0):
+    nyx = Nyxstone(triple, features=features)
+    return nyx.disassemble_to_structured(list(bytes.fromhex(hex_bytes)), address, count)
+
+
+def regs(entries):
+    return {entry.reg.asm_name for entry in entries}
+
+
+def families(entries):
+    return {entry.reg.family for entry in entries}
+
+
+def access(insn, index=0):
+    return insn.memory[index]
+
+
+def shape(mem):
+    """The parts of an access as a comparable tuple."""
+    return (
+        mem.direction.name,
+        mem.base.asm_name if mem.base else None,
+        mem.index.asm_name if mem.index else None,
+        mem.scale,
+        mem.displacement,
+        mem.width_bytes,
+        mem.writeback.name,
+    )
+
+
+# ------------------------------------------------------------------------------------------------------------
+# x86-64 and x86
+
+
+def test_x86_64_load_with_base_and_displacement():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x1eca: movzx eax, byte ptr [rbp - 1]
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1ECA, "0fb645ff")
+    assert insn.opcode_name == "MOVZX32rm8"
+    assert insn.may_load and not insn.may_store
+    assert shape(access(insn)) == ("Read", "rbp", None, 1, -1, 1, "None_")
+    assert access(insn).width_source == "printer"
+    assert regs(insn.regs_read) == {"rbp"}
+    assert regs(insn.regs_written) == {"eax"}
+    assert families(insn.regs_written) == {"RAX"}
+
+
+def test_x86_64_write_to_eax_clears_the_upper_half():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x1eca: movzx eax, ...
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1ECA, "0fb645ff")
+    (written,) = [w for w in insn.regs_written if w.reg.asm_name == "eax"]
+    assert written.clears_upper
+
+
+def test_x86_64_store_with_scaled_index():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin07_compiler_idioms.so at 0x1933: jmp qword ptr [rcx + 8*rax]
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1933, "ff24c1")
+    assert insn.opcode_name == "JMP64m"
+    assert insn.is_indirect_branch and insn.kind.name == "IndirectBranch"
+    assert not insn.has_branch_target
+    assert shape(access(insn)) == ("Read", "rcx", "rax", 8, 0, 8, "None_")
+
+
+def test_x86_64_rip_relative_load_resolves_its_address():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin02_format_strings.so at 0x19ec: mov rax, qword ptr [rip + 4621]
+    (insn,) = decode("x86_64-linux-gnu", "", 0x19EC, "488b050d120000")
+    mem = access(insn)
+    assert mem.pc_relative and mem.has_address
+    # the address is the end of the instruction (0x19ec + 7) plus the displacement
+    assert mem.address == 0x19EC + 7 + 4621
+    assert mem.displacement == 4621
+
+
+def test_x86_64_read_modify_write_memory_operand():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin08_cpp_families.so at 0x1e96a: add dword ptr [rbx + 40], -1
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1E96A, "834328ff")
+    assert shape(access(insn)) == ("ReadWrite", "rbx", None, 1, 40, 4, "None_")
+    assert "eflags" in {r.reg.family.lower() for r in insn.regs_written}
+
+
+def test_x86_64_lea_is_address_only():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x1edc: lea rbx, [rbp - 32]
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1EDC, "488d5de0")
+    assert not insn.may_load and not insn.may_store
+    assert shape(access(insn)) == ("None_", "rbp", None, 1, -32, 0, "None_")
+    assert not insn.memory_incomplete
+
+
+def test_x86_64_call_ret_and_stack_accesses():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x1ee8 call (+0x453), 0x1ecf ret
+    (call,) = decode("x86_64-linux-gnu", "", 0x1EE8, "e853040000")
+    assert call.is_call and call.kind.name == "Call"
+    assert call.branch_target == 0x1EE8 + 5 + 0x453 == 9024
+    assert shape(access(call)) == ("Write", "rsp", None, 1, -8, 8, "None_")
+    assert access(call).implicit
+    assert "rsp" in regs(call.regs_written)
+    (ret,) = decode("x86_64-linux-gnu", "", 0x1ECF, "c3")
+    assert ret.is_return and ret.kind.name == "Return"
+    assert shape(access(ret)) == ("Read", "rsp", None, 1, 0, 8, "None_")
+
+
+def test_x86_64_conditional_branch_target():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x20c9: jle +9
+    (insn,) = decode("x86_64-linux-gnu", "", 0x20C9, "7e09")
+    assert insn.is_conditional_branch and insn.kind.name == "ConditionalBranch"
+    assert insn.branch_target == 0x20C9 + 2 + 9 == 8404
+    assert "eflags" in {r.reg.family.lower() for r in insn.regs_read}
+
+
+def test_x86_64_indirect_call_through_register():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin08_cpp_families.so at 0x13924: call rdi
+    (insn,) = decode("x86_64-linux-gnu", "", 0x13924, "ffd7")
+    assert insn.is_call and insn.kind.name == "IndirectCall"
+    assert not insn.has_branch_target
+    assert "rdi" in regs(insn.regs_read)
+
+
+def test_x86_64_vector_store_width_from_the_printer():
+    # zig/linux-x86_64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x1f13: movaps xmmword ptr [rbp], xmm1
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1F13, "0f294d00")
+    assert shape(access(insn)) == ("Write", "rbp", None, 1, 0, 16, "None_")
+    assert families(insn.regs_read) == {"RBP", "ZMM1"}
+
+
+def test_x86_64_string_instruction_has_two_implicit_accesses():
+    # gcc/linux-x86_64-gnu/plain-O2: rep movsq qword ptr es:[rdi], qword ptr [rsi]
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "f348a5")
+    assert [shape(m)[:2] for m in insn.memory] == [("Read", "rsi"), ("Write", "rdi")]
+    assert all(m.implicit and m.width_bytes == 8 for m in insn.memory)
+
+
+def test_x86_trap_and_syscall():
+    # x86_64: ud2 is flagged by LLVM, int3 and syscall are not
+    (ud2,) = decode("x86_64-linux-gnu", "", 0x1000, "0f0b")
+    (int3,) = decode("x86_64-linux-gnu", "", 0x1000, "cc")
+    (syscall,) = decode("x86_64-linux-gnu", "", 0x1000, "0f05")
+    assert ud2.is_trap and int3.is_trap and int3.kind.name == "Trap"
+    assert syscall.is_syscall and not syscall.is_trap
+
+
+def test_x86_32_eiz_is_no_index_register():
+    # gcc/linux-i686-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x1133: lea esi, cs:[esi + eiz] (padding)
+    (insn,) = decode("i686-linux-gnu", "", 0x1133, "2e8d742600")
+    mem = access(insn)
+    assert mem.base.asm_name == "esi" and not mem.index
+    assert mem.segment.asm_name == "cs"
+    assert regs(insn.regs_read) == {"esi", "cs"}
+
+
+def test_x86_32_stack_and_frame_loads():
+    # zig/linux-i386-gnu/plain-O2/binary__bin01_libc_call_sizes.so: push ebp, mov eax, [ebp + 8], call, ret
+    (push,) = decode("i686-linux-gnu", "", 0x1BD0, "55")
+    assert shape(access(push)) == ("Write", "esp", None, 1, -4, 4, "None_")
+    (load,) = decode("i686-linux-gnu", "", 0x1BD4, "8b4508")
+    assert shape(access(load)) == ("Read", "ebp", None, 1, 8, 4, "None_")
+    (call,) = decode("i686-linux-gnu", "", 0x1C13, "e8f8050000")
+    assert call.branch_target == 0x1C13 + 5 + 0x5F8
+    assert shape(access(call)) == ("Write", "esp", None, 1, -4, 4, "None_")
+
+
+# ------------------------------------------------------------------------------------------------------------
+# AArch64
+
+
+def test_aarch64_scaled_offset_load():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x111a8: ldr x19, [sp, #48]
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x111A8, "f31b40f9")
+    assert insn.opcode_name == "LDRXui"
+    assert shape(access(insn)) == ("Read", "sp", None, 1, 48, 8, "None_")
+    assert regs(insn.regs_read) == {"sp"}
+    assert regs(insn.regs_written) == {"x19"}
+
+
+def test_aarch64_store_reads_the_stored_register():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x11178: str x19, [sp, #48]
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x11178, "f31b00f9")
+    assert shape(access(insn)) == ("Write", "sp", None, 1, 48, 8, "None_")
+    assert regs(insn.regs_read) == {"x19", "sp"}
+    assert not insn.regs_written
+
+
+def test_aarch64_pair_with_pre_index_writeback():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin02_format_strings.so at 0x108a8: stp x29, x30, [sp, #-32]!
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x108A8, "fd7bbea9")
+    assert shape(access(insn)) == ("Write", "sp", None, 1, -32, 16, "PreIndex")
+    assert regs(insn.regs_written) == {"sp"}
+
+
+def test_aarch64_pair_with_post_index_writeback():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin02_format_strings.so at 0x108cc: ldp x29, x30, [sp], #32
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x108CC, "fd7bc2a8")
+    # the access is at the base itself, and the 32 is the update that follows
+    assert shape(access(insn)) == ("Read", "sp", None, 1, 0, 16, "PostIndex")
+    assert regs(insn.regs_written) == {"x29", "x30", "sp"}
+
+
+def test_aarch64_register_offset_with_extend_and_shift():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin05_index_bounds.so at 0x10760: ldr w0, [x9, w8, uxtw #2]
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x10760, "205968b8")
+    mem = access(insn)
+    assert shape(mem) == ("Read", "x9", "w8", 4, 0, 4, "None_")
+    assert mem.index_extend == "uxtw" and mem.index_shift == 2
+    # w8 is the low half of x8
+    assert families(insn.regs_read) == {"X9", "X8"}
+
+
+def test_aarch64_unscaled_offset_and_sign_extending_load():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin08_cpp_families.so: 0x22934 ldur x11, [x10, #5]; 0x3cdcc ldrsw x10, [x22, #44]
+    (ldur,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x22934, "4b5140f8")
+    assert shape(access(ldur)) == ("Read", "x10", None, 1, 5, 8, "None_")
+    (ldrsw,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x3CDCC, "ca2e80b9")
+    assert shape(access(ldrsw)) == ("Read", "x22", None, 1, 44, 4, "None_")
+
+
+def test_aarch64_exclusive_pair_of_instructions():
+    # zig/linux-aarch64-gnu/plain-O2/cpp__cwe362_concurrency.so: 0x6af88 ldxr x8, [x22]; 0x4abf0 stlxr w11, w10, [x9]
+    (ldxr,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x6AF88, "c87e5fc8")
+    assert shape(access(ldxr)) == ("Read", "x22", None, 1, 0, 8, "None_")
+    (stlxr,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x4ABF0, "2afd0b88")
+    assert shape(access(stlxr)) == ("Write", "x9", None, 1, 0, 4, "None_")
+    assert regs(stlxr.regs_written) == {"w11"}
+    assert regs(stlxr.regs_read) == {"w10", "x9"}
+
+
+def test_aarch64_branches_and_returns():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin01_libc_call_sizes.so
+    (bl,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x10F0C, "0d010094")
+    assert bl.kind.name == "Call" and bl.branch_target == 0x10F0C + 1076
+    (ret,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x10EB8, "c0035fd6")
+    assert ret.kind.name == "Return" and "x30" in regs(ret.regs_read)
+    (bcc,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x110BC, "6b000054")
+    assert bcc.kind.name == "ConditionalBranch" and bcc.branch_target == 0x110BC + 12
+    (cbz,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x11124, "600000b4")
+    assert cbz.kind.name == "ConditionalBranch" and cbz.branch_target == 0x11124 + 12
+    (blr,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x223D4, "00003fd6")
+    assert blr.kind.name == "IndirectCall" and "x0" in regs(blr.regs_read)
+
+
+def test_aarch64_adrp_target_is_the_page_of_the_result():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x11008: adrp x1, #-69632
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x11008, "61fffff0")
+    operand = [op for op in insn.operands if op.has_target][0]
+    assert operand.target == (0x11008 & ~0xFFF) - 69632
+
+
+def test_aarch64_zero_register_is_not_a_register_that_is_read():
+    # `mov x16, x1` is `orr x16, xzr, x1`
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "f003012a")  # orr w16, wzr, w1
+    assert regs(insn.regs_read) == {"w1"}
+    assert regs(insn.regs_written) == {"w16"}
+
+
+def test_aarch64_literal_load_resolves_its_address():
+    # an `ldr x0, #16` style literal load, assembled for the test: ldr x0, <pc + 16>
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x2000, "80000058")
+    mem = access(insn)
+    assert mem.pc_relative and mem.address == 0x2010 and mem.width_bytes == 8
+
+
+def test_aarch64_trap_and_syscall():
+    (brk,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "200020d4")  # brk #0x1
+    (svc,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "010000d4")  # svc #0
+    assert brk.is_trap and svc.is_syscall
+
+
+def test_aarch64_nop_is_not_a_memory_access():
+    # zig/linux-aarch64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x10f88: nop (HINT)
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x10F88, "1f2003d5")
+    assert not insn.memory and not insn.memory_incomplete
+
+
+# ------------------------------------------------------------------------------------------------------------
+# ARM and Thumb-2
+
+
+def test_arm_pre_index_store_of_the_link_register():
+    # gcc/linux-armhf-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x7d4: str lr, [sp, #-4]!
+    (insn,) = decode("armv7-linux-gnueabihf", "", 0x7D4, "04e02de5")
+    assert shape(access(insn)) == ("Write", "sp", None, 1, -4, 4, "PreIndex")
+    assert regs(insn.regs_read) == {"lr", "sp"}
+    assert regs(insn.regs_written) == {"sp"}
+
+
+def test_arm_pc_relative_load_resolves_its_address():
+    # gcc/linux-armhf-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x7d8: ldr lr, [pc, #4]
+    (insn,) = decode("armv7-linux-gnueabihf", "", 0x7D8, "04e09fe5")
+    mem = access(insn)
+    # in ARM state the PC reads as the instruction's address plus 8
+    assert mem.pc_relative and mem.address == 0x7D8 + 8 + 4
+
+
+def test_arm_pre_index_load_into_pc_and_register_offset():
+    # gcc/linux-armhf-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x7e0 ldr pc, [lr, #8]!; 0x89c ldr r2, [r3, r2]
+    (pre,) = decode("armv7-linux-gnueabihf", "", 0x7E0, "08f0bee5")
+    assert shape(access(pre)) == ("Read", "lr", None, 1, 8, 4, "PreIndex")
+    (reg,) = decode("armv7-linux-gnueabihf", "", 0x89C, "022093e7")
+    assert shape(access(reg)) == ("Read", "r3", "r2", 1, 0, 4, "None_")
+
+
+def test_post_indexed_register_offset_is_not_an_index():
+    # assembled for the test: strh r1, [r3], r2 and ld1 {v0.16b}, [x0], x1
+    (strh,) = decode("armv7-linux-gnueabihf", "", 0x1000, "b21083e0")
+    assert shape(access(strh)) == ("Write", "r3", None, 1, 0, 2, "PostIndex")
+    assert [op.role for op in strh.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+    assert regs(strh.regs_written) == {"r3"}
+    (ld1,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0070c14c")
+    assert shape(access(ld1)) == ("Read", "x0", None, 1, 0, 16, "PostIndex")
+    assert regs(ld1.regs_read) == {"x0", "x1"}
+
+
+def test_arm_push_and_pop_use_the_register_list_for_the_size():
+    # gcc/linux-armhf-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x7c8 push {r3, lr}; 0x7d0 pop {r3, pc}
+    (push,) = decode("armv7-linux-gnueabihf", "", 0x7C8, "08402de9")
+    assert shape(access(push)) == ("Write", "sp", None, 1, -8, 8, "PreIndex")
+    (pop,) = decode("armv7-linux-gnueabihf", "", 0x7D0, "0880bde8")
+    assert shape(access(pop)) == ("Read", "sp", None, 1, 0, 8, "PostIndex")
+    # LLVM's analysis does not call a pop into pc a return, and this library does
+    assert pop.is_return and pop.kind.name == "Return"
+    # the register list is written by a pop, including its first register, which LLVM lists as a plain operand
+    assert regs(pop.regs_written) == {"sp", "r3", "pc"}
+    assert regs(pop.regs_read) == {"sp"}
+    assert regs(push.regs_read) == {"sp", "r3", "lr"}
+    assert regs(push.regs_written) == {"sp"}
+
+
+def test_arm_condition_code_on_a_conditional_return():
+    # gcc/linux-armhf-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x8a4: bxeq lr
+    (insn,) = decode("armv7-linux-gnueabihf", "", 0x8A4, "1eff2f01")
+    assert insn.has_condition and insn.condition == "eq"
+    assert insn.kind.name == "Return"
+    assert "cpsr" in {r.reg.family.lower() for r in insn.regs_read}
+
+
+def test_arm_bl_target_includes_the_pipeline_offset():
+    # gcc/linux-armhf-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x7cc: bl #188
+    (insn,) = decode("armv7-linux-gnueabihf", "", 0x7CC, "2f0000eb")
+    assert insn.kind.name == "Call" and insn.branch_target == 0x7CC + 8 + 188
+
+
+def test_thumb_push_pop_and_return():
+    # ndk/android-armv7/plain-O2/binary__bin01_libc_call_sizes.so: 0x1914 push {r4, r6, r7, lr}; 0x1930 pop {r4, r6, r7, pc}
+    (push,) = decode("thumbv7-linux-android", "", 0x1914, "d0b5")
+    assert shape(access(push)) == ("Write", "sp", None, 1, -16, 16, "PreIndex")
+    assert access(push).implicit
+    (pop,) = decode("thumbv7-linux-android", "", 0x1930, "d0bd")
+    assert shape(access(pop)) == ("Read", "sp", None, 1, 0, 16, "PostIndex")
+    assert pop.kind.name == "Return"
+    (bx,) = decode("thumbv7-linux-android", "", 0x1912, "7047")
+    assert bx.kind.name == "Return"
+
+
+def test_thumb_literal_load_aligns_the_pc():
+    # ndk/android-armv7/plain-O2/binary__bin01_libc_call_sizes.so at 0x1992: ldr r0, [pc, #36]
+    (insn,) = decode("thumbv7-linux-android", "", 0x1992, "0948")
+    # Thumb loads use the PC rounded down to a multiple of four, which reads as the address plus 4
+    assert access(insn).address == ((0x1992 + 4) & ~3) + 36
+
+
+def test_thumb2_addressing_modes():
+    # ndk/android-armv7/plain-O2: 0x166c ldr.w r0, [r2, r0, lsl #2] (bin02_format_strings.so)
+    (shifted,) = decode("thumbv7-linux-android", "", 0x166C, "52f82000")
+    assert shape(access(shifted)) == ("Read", "r2", "r0", 4, 0, 4, "None_")
+    # 0x1548 ldr.w r9, [r0, #56] (bin05_index_bounds.so)
+    (offset,) = decode("thumbv7-linux-android", "", 0x1548, "d0f83890")
+    assert shape(access(offset)) == ("Read", "r0", None, 1, 56, 4, "None_")
+    # 0x2312 ldr r5, [r2, #-4]! (cpp__cwe362_concurrency.so)
+    (pre,) = decode("thumbv7-linux-android", "", 0x2312, "52f8045d")
+    assert shape(access(pre)) == ("Read", "r2", None, 1, -4, 4, "PreIndex")
+    # 0x1674 ldrd r0, r1, [r0, #4] (bin04_heap_state.so)
+    (pair,) = decode("thumbv7-linux-android", "", 0x1674, "d0e90101")
+    assert shape(access(pair)) == ("Read", "r0", None, 1, 4, 8, "None_")
+
+
+def test_thumb_it_block_positions_and_conditions():
+    # ndk/android-armv7/plain-O2/binary__bin01_libc_call_sizes.so at 0x1a6c:
+    #   itt ge; movge r0, sp; blxge #460; add sp, #64
+    insns = decode("thumbv7-linux-android", "", 0x1A6C, "a4bf" "6846" "00f0e6e8" "10b0")
+    it, first, second, after = insns
+    assert it.is_it and it.it_position == 0
+    assert (first.it_position, first.it_length, first.condition) == (1, 2, "ge")
+    assert (second.it_position, second.it_length, second.condition) == (2, 2, "ge")
+    assert after.it_position == 0 and not after.has_condition
+    assert second.kind.name == "Call"
+
+
+def test_thumb_state_does_not_leak_into_the_next_call():
+    nyx = Nyxstone("thumbv7-linux-android")
+    nyx.disassemble_to_structured(list(bytes.fromhex("a4bf6846")), 0x1A6C)
+    (mov,) = nyx.disassemble_to_structured(list(bytes.fromhex("6846")), 0x1A6E)
+    assert mov.it_position == 0
+
+
+def test_arm_vfp_load_has_the_scaled_offset():
+    # gcc/linux-armhf-gnu/plain-O2/binary__bin12_contracts_and_input.so at 0xae2 (Thumb): vldr d7, [pc, #44]
+    (insn,) = decode("thumbv7-linux-gnueabihf", "", 0xAE2, "9fed0b7b")
+    mem = access(insn)
+    assert mem.width_bytes == 8 and mem.pc_relative and mem.displacement == 44
+
+
+def test_arm_svc_is_a_system_call_and_not_a_call():
+    (svc,) = decode("armv7-linux-gnueabihf", "", 0x1000, "000000ef")
+    assert svc.is_syscall and not svc.is_call and svc.kind.name == "Other"
+
+
+# ------------------------------------------------------------------------------------------------------------
+# RISC-V 64
+
+
+def test_riscv_loads_and_stores_with_compressed_forms():
+    # zig/linux-riscv64-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x1f36 sd ra, 24(sp) (c.sdsp), 0x1f48 ld ra, 24(sp)
+    (store,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1F36, "06ec")
+    assert shape(access(store)) == ("Write", "sp", None, 1, 24, 8, "None_")
+    assert regs(store.regs_read) == {"ra", "sp"}
+    (load,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1F48, "e260")
+    assert shape(access(load)) == ("Read", "sp", None, 1, 24, 8, "None_")
+    assert regs(load.regs_written) == {"ra"}
+
+
+def test_riscv_negative_displacements_and_unsigned_loads():
+    # zig/linux-riscv64-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x2148 sd a0, -120(s0); 0x1f3c lbu a0, 0(a0)
+    (sd,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x2148, "2334a4f8")
+    assert shape(access(sd)) == ("Write", "s0", None, 1, -120, 8, "None_")
+    (lbu,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1F3C, "03450500")
+    assert shape(access(lbu)) == ("Read", "a0", None, 1, 0, 1, "None_")
+
+
+def test_riscv_register_widths_follow_xlen():
+    (insn,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x2148, "2334a4f8")
+    assert {r.reg.width_bits for r in insn.regs_read} == {64}
+
+
+def test_riscv_control_flow():
+    # zig/linux-riscv64-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x1f4e ret (c.jr ra), 0x2368 beqz a0, 14
+    (ret,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1F4E, "8280")
+    assert ret.kind.name == "Return"
+    (beqz,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x2368, "19c5")
+    assert beqz.kind.name == "ConditionalBranch" and beqz.branch_target == 0x2368 + 14
+    # bin08_cpp_families.so at 0x14fec: jalr a0 (c.jalr)
+    (jalr,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x14FEC, "0295")
+    assert jalr.kind.name == "IndirectCall" and "a0" in regs(jalr.regs_read)
+    # bin08_cpp_families.so at 0x163fc: j 3522 (jal x0)
+    (jump,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x163FC, "6f00305c")
+    assert jump.kind.name == "Branch" and jump.branch_target == 0x163FC + 3522
+    assert not jump.regs_written  # x0 discards the link
+
+
+def test_riscv_auipc_target():
+    # zig/linux-riscv64-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x1f62: auipc ra, 0
+    (insn,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1F62, "97000000")
+    operand = [op for op in insn.operands if op.has_target][0]
+    assert operand.target == 0x1F62
+
+
+def test_riscv_atomics_and_vector_loads():
+    # assembled for the test: lr.w a0, (a1) / amoadd.d a0, a1, (a2) / sc.d a0, a1, (a2)
+    (lr,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1000, "2fa50510")
+    assert shape(access(lr)) == ("Read", "a1", None, 1, 0, 4, "None_")
+    (amo,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1000, "2f35b600")
+    assert shape(access(amo)) == ("ReadWrite", "a2", None, 1, 0, 8, "None_")
+    (sc,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1000, "2f35b618")
+    assert shape(access(sc)) == ("Write", "a2", None, 1, 0, 8, "None_")
+    # vle8.v v0, (a0): the size depends on the vector length
+    (vle,) = decode("riscv64-linux-gnu", RISCV_FEATURES + ",+v", 0x1000, "07000502")
+    assert access(vle).base.asm_name == "a0" and access(vle).width_bytes == 0
+
+
+def test_riscv_traps_and_calls():
+    (ebreak,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1000, "0290")  # c.ebreak
+    assert ebreak.is_trap
+    (ecall,) = decode("riscv64-linux-gnu", RISCV_FEATURES, 0x1000, "73000000")
+    assert ecall.is_syscall
+
+
+# ------------------------------------------------------------------------------------------------------------
+# MIPS (little-endian 64-bit here; the decoder code is the same for 32-bit and big-endian)
+
+
+def test_mips_loads_and_stores():
+    triple = "mips64el-unknown-linux-gnu"
+    # zig/linux-mips64el-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x10e64 sd $ra, 24($sp); 0x10e70 lbu $1, 0($4)
+    (sd,) = decode(triple, "", 0x10E64, "1800bfff")
+    assert shape(access(sd)) == ("Write", "$sp", None, 1, 24, 8, "None_")
+    (lbu,) = decode(triple, "", 0x10E70, "00008190")
+    assert shape(access(lbu)) == ("Read", "$4", None, 1, 0, 1, "None_")
+    # 0x11058 lwl $3, 18($2)
+    (lwl,) = decode(triple, "", 0x11058, "12004388")
+    assert shape(access(lwl)) == ("Read", "$2", None, 1, 18, 4, "None_")
+    # cpp__cwe362_concurrency.so: 0x52c70 ll $5, 0($1); 0x52c78 sc $6, 0($1)
+    (ll,) = decode(triple, "", 0x52C70, "000025c0")
+    assert shape(access(ll)) == ("Read", "$1", None, 1, 0, 4, "None_")
+    (sc,) = decode(triple, "", 0x52C78, "000026e0")
+    assert shape(access(sc)) == ("Write", "$1", None, 1, 0, 4, "None_")
+
+
+def test_mips32_and_big_endian_variants_decode_the_same_way():
+    # The corpus has only mips64el builds. These are assembled with llvm-mc for the test: big-endian MIPS32,
+    # little-endian MIPS32 and big-endian MIPS64.
+    (lw,) = decode("mips-unknown-linux-gnu", "", 0x1000, "8fa80008")  # lw $8, 8($sp)
+    assert shape(access(lw)) == ("Read", "$sp", None, 1, 8, 4, "None_")
+    jr, slot = decode("mips-unknown-linux-gnu", "", 0x1000, "03e00008" "00000000")  # jr $ra; nop
+    assert jr.kind.name == "Return" and slot.in_delay_slot
+    (sw,) = decode("mipsel-unknown-linux-gnu", "", 0x1000, "0400bfaf")  # sw $ra, 4($sp)
+    assert shape(access(sw)) == ("Write", "$sp", None, 1, 4, 4, "None_")
+    (ld,) = decode("mips64-unknown-linux-gnu", "", 0x1000, "dfa80010")  # ld $8, 16($sp)
+    assert shape(access(ld)) == ("Read", "$sp", None, 1, 16, 8, "None_")
+
+
+def test_mips_return_and_delay_slot():
+    triple = "mips64el-unknown-linux-gnu"
+    # zig/linux-mips64el-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x10e88: jr $ra, then daddiu $sp, $sp, 32
+    jr, slot, after = decode(triple, "", 0x10E88, "0800e003" "2000bd67" "d0ffbd67")
+    assert jr.kind.name == "Return" and jr.has_delay_slot
+    assert slot.in_delay_slot and not after.in_delay_slot
+
+
+def test_mips_branches_and_calls():
+    triple = "mips64el-unknown-linux-gnu"
+    # 0x11384 beqz $2, 20: LLVM prints the distance from the branch itself, so the target is 0x11384 + 20
+    (beqz,) = decode(triple, "", 0x11384, "04004010")
+    assert beqz.kind.name == "ConditionalBranch" and beqz.has_delay_slot
+    assert beqz.branch_target == 70552
+    # 0x10ec4 jalr $25
+    (jalr,) = decode(triple, "", 0x10EC4, "09f82003")
+    assert jalr.kind.name == "IndirectCall" and "$25" in regs(jalr.regs_read)
+
+
+# ------------------------------------------------------------------------------------------------------------
+# PowerPC 64 little-endian
+
+
+def test_ppc_displacement_forms():
+    triple = "powerpc64le-unknown-linux-gnu"
+    # zig/linux-ppc64le-gnu/plain-O2/binary__bin01_libc_call_sizes.so: 0x10edc std 31, -8(1); 0x10fd0 ld 2, 24(1)
+    (std,) = decode(triple, "", 0x10EDC, "f8ffe1fb")
+    assert shape(access(std)) == ("Write", "r1", None, 1, -8, 8, "None_")
+    (ld,) = decode(triple, "", 0x10FD0, "180041e8")
+    assert shape(access(ld)) == ("Read", "r1", None, 1, 24, 8, "None_")
+    # bin08_cpp_families.so at 0x2d1e4: lhz 3, 9(3)
+    (lhz,) = decode(triple, "", 0x2D1E4, "090063a0")
+    assert shape(access(lhz)) == ("Read", "r3", None, 1, 9, 2, "None_")
+
+
+def test_ppc_negative_d_form_displacement_is_signed():
+    triple = "powerpc64le-unknown-linux-gnu"
+    # stb 3, -9(1), assembled for the test: the immediate arrives as the unsigned 16-bit value 65527
+    (stb,) = decode(triple, "", 0x1000, "f7ff6198")
+    assert shape(access(stb)) == ("Write", "r1", None, 1, -9, 1, "None_")
+
+
+def test_ppc_update_form_is_a_pre_indexed_writeback():
+    triple = "powerpc64le-unknown-linux-gnu"
+    # zig/linux-ppc64le-gnu/plain-O2/binary__bin01_libc_call_sizes.so at 0x10ee0: stdu 1, -64(1)
+    (stdu,) = decode(triple, "", 0x10EE0, "c1ff21f8")
+    assert shape(access(stdu)) == ("Write", "r1", None, 1, -64, 8, "PreIndex")
+    assert "r1" in regs(stdu.regs_written)
+
+
+def test_ppc_indexed_and_zero_base_forms():
+    triple = "powerpc64le-unknown-linux-gnu"
+    # bin07_compiler_idioms.so at 0x10b3c: ldx 12, 5, 3
+    (ldx,) = decode(triple, "", 0x10B3C, "2a18857d")
+    assert shape(access(ldx)) == ("Read", "r5", "r3", 1, 0, 8, "None_")
+    # cpp__cwe362_concurrency.so at 0x845fc: stdcx. 4, 0, 3 (RA = 0 means no base register)
+    (stdcx,) = decode(triple, "", 0x845FC, "ad19807c")
+    assert shape(access(stdcx)) == ("Write", None, "r3", 1, 0, 8, "None_")
+
+
+def test_ppc_control_flow():
+    triple = "powerpc64le-unknown-linux-gnu"
+    # bin01_libc_call_sizes.so: 0x10fcc bl .+2120; bin04_heap_state.so 0x10a94 blr; 0x11810 bctr; bin08 0x1f998 bctrl
+    (bl,) = decode(triple, "", 0x10FCC, "49080048")
+    assert bl.kind.name == "Call" and bl.branch_target == 0x10FCC + 2120
+    (blr,) = decode(triple, "", 0x10A94, "2000804e")
+    assert blr.kind.name == "Return"
+    (bctr,) = decode(triple, "", 0x11810, "2004804e")
+    assert bctr.kind.name == "IndirectBranch"
+    (bctrl,) = decode(triple, "", 0x1F998, "2104804e")
+    assert bctrl.kind.name == "IndirectCall"
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Edge cases of the address forms
+
+
+def test_arm_load_multiple_writes_a_base_in_its_list():
+    # ldm r0, {r0, r1}: r0 is the address and is then loaded
+    for triple, hex_bytes in (("armv7-linux-gnueabihf", "030090e8"), ("thumbv7-linux-gnueabihf", "03c8")):
+        (insn,) = decode(triple, "", 0x1000, hex_bytes)
+        assert insn.assembly == "ldm r0, {r0, r1}", triple
+        assert regs(insn.regs_read) == {"r0"}, triple
+        assert regs(insn.regs_written) == {"r0", "r1"}, triple
+        assert shape(access(insn)) == ("Read", "r0", None, 1, 0, 8, "None_"), triple
+
+
+def test_arm_block_transfer_writeback_follows_the_addressing_mode():
+    # IB and DB step the address before each word, IA and DA after it; the displacement is where the block starts.
+    cases = (
+        ("0600b0e9", "ldmib r0!, {r1, r2}", 4, "PreIndex"),
+        ("060030e8", "ldmda r0!, {r1, r2}", -4, "PostIndex"),
+        ("060030e9", "ldmdb r0!, {r1, r2}", -8, "PreIndex"),
+        ("0600b0e8", "ldm r0!, {r1, r2}", 0, "PostIndex"),
+    )
+    for hex_bytes, text, displacement, writeback in cases:
+        (insn,) = decode("armv7-linux-gnueabihf", "", 0x1000, hex_bytes)
+        assert insn.assembly == text
+        assert shape(access(insn)) == ("Read", "r0", None, 1, displacement, 8, writeback), text
+
+
+def test_arm_minus_zero_offset_is_the_base_itself():
+    # ldr r0, [r1, #-0]: the encoding subtracts zero
+    (insn,) = decode("armv7-linux-gnueabihf", "", 0x1000, "000011e5")
+    assert insn.assembly == "ldr r0, [r1, #-0]"
+    assert shape(access(insn)) == ("Read", "r1", None, 1, 0, 4, "None_")
+    # ldr.w r0, [pc, #-0] at 0x1000: Align(pc, 4) is 0x1004
+    (insn,) = decode("thumbv7-linux-gnueabihf", "", 0x1000, "5ff80000")
+    assert access(insn).displacement == 0
+    assert access(insn).address == 0x1004
+
+
+def test_x86_absolute_address_wraps_at_the_address_size():
+    # mov ecx, dword ptr [0x80000000] in 32-bit code
+    (insn,) = decode("i686-linux-gnu", "", 0x1000, "8b0d00000080")
+    assert access(insn).has_address and access(insn).address == 0x80000000
+    # in 64-bit code the 32-bit displacement is sign-extended, unless the address-size prefix makes it 32 bits wide
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "8b042500000080")
+    assert access(insn).address == 0xFFFFFFFF80000000
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "678b042500000080")
+    assert access(insn).address == 0x80000000
+
+
+def test_x86_moffs_forms_have_an_absolute_access():
+    # mov eax, dword ptr [0x80000000] (a1 moffs32) and mov dword ptr [0x80000000], eax (a3 moffs32)
+    (load,) = decode("i686-linux-gnu", "", 0x1000, "a100000080")
+    assert load.opcode_name == "MOV32ao32" and not load.memory_incomplete
+    assert shape(access(load)) == ("Read", None, None, 1, 0x80000000, 4, "None_")
+    assert access(load).address == 0x80000000
+    (store,) = decode("i686-linux-gnu", "", 0x1000, "a300000080")
+    assert shape(access(store)) == ("Write", None, None, 1, 0x80000000, 4, "None_")
+    # movabs al, byte ptr [0x1122334455667788]
+    (wide,) = decode("x86_64-linux-gnu", "", 0x1000, "a08877665544332211")
+    assert shape(access(wide)) == ("Read", None, None, 1, 0x1122334455667788, 1, "None_")
+    assert regs(wide.regs_written) == {"al"}
+
+
+def test_x86_eip_relative_address_is_resolved():
+    # mov eax, dword ptr [eip + 16] at 0x1000, seven bytes: 0x1007 + 16
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "678b0510000000")
+    assert access(insn).pc_relative and access(insn).address == 0x1017
+    # with fs: the segment base is not known, so neither is the address
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "64678b0510000000")
+    assert access(insn).pc_relative and not access(insn).has_address
+
+
+def test_x86_iret_pops_the_whole_frame():
+    # iretq: rip, cs, rflags, rsp and ss, eight bytes each
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "48cf")
+    assert shape(access(insn)) == ("Read", "rsp", None, 1, 0, 40, "None_")
+    # iretd in 32-bit code: eip, cs and eflags
+    (insn,) = decode("i686-linux-gnu", "", 0x1000, "cf")
+    assert access(insn).width_bytes == 12
+
+
+def test_riscv32_auipc_target_wraps_at_32_bits():
+    # auipc a0, 0xfffff at address 0: 0 - 0x1000 modulo 2^32
+    (insn,) = decode("riscv32-linux-gnu", "", 0, "17f5ffff")
+    assert insn.operands[1].target == 0xFFFFF000
+
+
+def test_aarch64_rcpc3_pre_indexed_release_store():
+    # stlr w0, [x1, #-4]!: the base moves down by the access size, and the offset is no operand
+    try:
+        (insn,) = decode("aarch64-linux-gnu", "+rcpc3", 0x1000, "20088099")
+    except ValueError:
+        return  # an LLVM without RCPC3
+    assert insn.assembly == "stlr w0, [x1, #-4]!"
+    assert shape(access(insn)) == ("Write", "x1", None, 1, -4, 4, "PreIndex")
+    # ldapr w0, [x1], #4: the load reaches the base, then the base grows by the access size
+    (insn,) = decode("aarch64-linux-gnu", "+rcpc3", 0x1000, "2008c099")
+    assert insn.assembly == "ldapr w0, [x1], #4"
+    assert shape(access(insn)) == ("Read", "x1", None, 1, 0, 4, "PostIndex")
+
+
+def test_riscv_register_pairs_are_two_registers_wide():
+    # amocas.q a0, a2, (a1) on RV64: a0:a1 and a2:a3 are 128-bit pairs
+    try:
+        (insn,) = decode("riscv64-linux-gnu", "+a,+zacas", 0x1000, "2fc5c528")
+    except ValueError:
+        return  # an LLVM without Zacas
+    widths = {op.reg.name: op.reg.width_bits for op in insn.operands if op.reg}
+    assert widths == {"X10_X11": 128, "X11": 64, "X12_X13": 128}
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Result shape
+
+
+def test_structured_result_matches_the_text_result():
+    nyx = Nyxstone("x86_64-linux-gnu")
+    code = list(bytes.fromhex("55" "4889e5" "8b4508" "5d" "c3"))
+    text = nyx.disassemble_to_instructions(code, 0x1000)
+    structured = nyx.disassemble_to_structured(code, 0x1000)
+    assert [(i.address, i.assembly, list(i.bytes)) for i in structured] == [
+        (t.address, t.assembly, list(t.bytes)) for t in text
+    ]
+    assert [i.size for i in structured] == [1, 3, 3, 1, 1]
+
+
+def test_count_limits_the_structured_result():
+    nyx = Nyxstone("x86_64-linux-gnu")
+    assert len(nyx.disassemble_to_structured(list(bytes.fromhex("90909090")), 0, 2)) == 2
+
+
+def test_invalid_bytes_raise_value_error():
+    nyx = Nyxstone("x86_64-linux-gnu")
+    try:
+        # 0x06 (push es) does not exist in 64-bit mode
+        nyx.disassemble_to_structured([0x06], 0)
+    except ValueError:
+        return
+    raise AssertionError("expected a ValueError")
+
+
+def test_dict_form_is_plain_data():
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1ECA, "0fb645ff")
+    data = structured_to_dict(insn)
+    assert data["opcode_name"] == "MOVZX32rm8"
+    assert data["memory"][0]["base"]["asm_name"] == "rbp"
+    assert data["memory"][0]["displacement"] == -1
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, function in sorted(globals().items()):
+        if name.startswith("test_") and callable(function):
+            try:
+                function()
+            except Exception as error:  # noqa: BLE001
+                failures += 1
+                print("FAIL", name, repr(error))
+            else:
+                print("ok  ", name)
+    raise SystemExit(1 if failures else 0)
