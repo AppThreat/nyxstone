@@ -107,9 +107,11 @@ struct MemoryAccess {
     std::string index_extend;
     /// A shift applied to the index register, in bits. For `ldr x0, [x1, x2, lsl #3]` this is 3 and `scale` is 8.
     uint32_t index_shift = 0;
-    /// For a load- or store-multiple (ARM `ldm`, `stm`, `push`, `pop`), `displacement` is where the block starts
-    /// relative to the base before any update, and `writeback` says whether the base moves before (`IB`, `DB`) or after
-    /// (`IA`, `DA`) the words are stepped through.
+    /// For a load- or store-multiple (ARM `ldm`, `stm`, `push`, `pop`) the access is the whole block: `displacement` is
+    /// the offset of its lowest word from the base as it was before the instruction, and `width_bytes` its size. With
+    /// writeback the base moves by `width_bytes`, up for IA and IB and down for DA and DB, after the transfer.
+    /// `writeback` is `PreIndex` for IB and DB, which step the address before each word, and `PostIndex` for IA and DA,
+    /// which step it after; unlike for a single load or store, it does not give the new base.
     Writeback writeback = Writeback::None;
     /// The number of bytes the access touches. 0 when the target's tables and opcode names do not give it, and for
     /// accesses whose size depends on a run-time vector length.

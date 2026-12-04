@@ -89,9 +89,9 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "flag:syscall");
     }
 
-    // Returns and calls through a register. LLVM 15 and 16 call every JALR a call and none a return. From LLVM 17 the
-    // target's analysis follows the hints of the specification, and this repeats them for every release: a jump that
-    // links a register is a call, and a jump to ra or t0 that links nothing is a return.
+    // Returns and calls through a register. LLVM 15 and 16 call every JALR a call and none a return. This repeats the
+    // rules of LLVM 17 and later for every release: a jump that links a register is a call, and a jump to ra or t0
+    // that links nothing is a return.
     const auto link_register = [&](unsigned index) {
         const llvm::StringRef reg = ctx.is_reg(index) ? ctx.regs.info().getName(ctx.reg_id(index)) : "";
         return reg == "X1" || reg == "X5";
@@ -108,8 +108,11 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         } else {
             jump_call = true;
         }
-        if (out.is_return != jump_return || out.is_call != jump_call) {
+        if (out.is_return != jump_return) {
             note_target_code(out, "flag:return");
+        }
+        if (out.is_call != jump_call) {
+            note_target_code(out, "flag:call");
         }
         out.is_return = jump_return;
         out.is_call = jump_call;

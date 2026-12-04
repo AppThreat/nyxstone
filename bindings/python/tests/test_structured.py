@@ -633,10 +633,15 @@ def test_arm_minus_zero_offset_is_the_base_itself():
     assert access(insn).address == 0x1004
 
 
-def test_x86_32_absolute_address_wraps_at_32_bits():
-    # mov ecx, dword ptr [0x80000000]
+def test_x86_absolute_address_wraps_at_the_address_size():
+    # mov ecx, dword ptr [0x80000000] in 32-bit code
     (insn,) = decode("i686-linux-gnu", "", 0x1000, "8b0d00000080")
     assert access(insn).has_address and access(insn).address == 0x80000000
+    # in 64-bit code the 32-bit displacement is sign-extended, unless the address-size prefix makes it 32 bits wide
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "8b042500000080")
+    assert access(insn).address == 0xFFFFFFFF80000000
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "678b042500000080")
+    assert access(insn).address == 0x80000000
 
 
 def test_x86_moffs_forms_have_an_absolute_access():
@@ -657,6 +662,9 @@ def test_x86_eip_relative_address_is_resolved():
     # mov eax, dword ptr [eip + 16] at 0x1000, seven bytes: 0x1007 + 16
     (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "678b0510000000")
     assert access(insn).pc_relative and access(insn).address == 0x1017
+    # with fs: the segment base is not known, so neither is the address
+    (insn,) = decode("x86_64-linux-gnu", "", 0x1000, "64678b0510000000")
+    assert access(insn).pc_relative and not access(insn).has_address
 
 
 def test_x86_iret_pops_the_whole_frame():
@@ -682,6 +690,20 @@ def test_aarch64_rcpc3_pre_indexed_release_store():
         return  # an LLVM without RCPC3
     assert insn.assembly == "stlr w0, [x1, #-4]!"
     assert shape(access(insn)) == ("Write", "x1", None, 1, -4, 4, "PreIndex")
+    # ldapr w0, [x1], #4: the load reaches the base, then the base grows by the access size
+    (insn,) = decode("aarch64-linux-gnu", "+rcpc3", 0x1000, "2008c099")
+    assert insn.assembly == "ldapr w0, [x1], #4"
+    assert shape(access(insn)) == ("Read", "x1", None, 1, 0, 4, "PostIndex")
+
+
+def test_riscv_register_pairs_are_two_registers_wide():
+    # amocas.q a0, a2, (a1) on RV64: a0:a1 and a2:a3 are 128-bit pairs
+    try:
+        (insn,) = decode("riscv64-linux-gnu", "+a,+zacas", 0x1000, "2fc5c528")
+    except ValueError:
+        return  # an LLVM without Zacas
+    widths = {op.reg.name: op.reg.width_bits for op in insn.operands if op.reg}
+    assert widths == {"X10_X11": 128, "X11": 64, "X12_X13": 128}
 
 
 # ------------------------------------------------------------------------------------------------------------

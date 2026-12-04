@@ -156,6 +156,11 @@ namespace {
                 form.writeback = Writeback::PreIndex;
             }
             const llvm::StringRef stem_name(stem.text);
+            // RCPC3 has only post-indexed loads (`ldapr w0, [x1], #4`) and pre-indexed stores (`stlr w0, [x1, #-4]!`),
+            // and LLVM 16 and 17 name the load `LDAPRWpre` all the same, so the stem decides.
+            if (form.writeback != Writeback::None) {
+                form.writeback = stem.direction == AccessDirection::Read ? Writeback::PostIndex : Writeback::PreIndex;
+            }
             const bool pair = ends_with(stem_name, "XP") || stem_name == "CASP";
             // The type is the last letter. A and L before it mark acquire and release.
             if (rest.empty()) {

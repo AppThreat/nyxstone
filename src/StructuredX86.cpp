@@ -171,6 +171,30 @@ namespace {
         return true;
     }
 
+    // The width of an address in bits: the mode's, or the other one that the address-size prefix (0x67) selects.
+    unsigned address_bits(const Context& ctx, const StructuredInstruction& out)
+    {
+        unsigned mode = 32;
+        if (ctx.triple.getArch() == llvm::Triple::x86_64) {
+            mode = 64;
+        } else if (ctx.triple.getEnvironment() == llvm::Triple::CODE16 || ctx.sti.checkFeatures("+16bit-mode")) {
+            mode = 16;
+        }
+        bool prefix = false;
+        for (const uint8_t byte : out.bytes) {
+            const bool legacy = byte == 0xF0 || byte == 0xF2 || byte == 0xF3 || byte == 0x2E || byte == 0x36
+                || byte == 0x3E || byte == 0x26 || byte == 0x64 || byte == 0x65 || byte == 0x66 || byte == 0x67;
+            if (!legacy) {
+                break;
+            }
+            prefix = prefix || byte == 0x67;
+        }
+        if (!prefix) {
+            return mode;
+        }
+        return mode == 32 ? 16 : 32;
+    }
+
     uint64_t truncate_address(uint64_t address, unsigned bits)
     {
         return bits >= 64 ? address : address & ((uint64_t { 1 } << bits) - 1);
@@ -254,17 +278,19 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
                         access.address = *resolved;
                     }
                 }
-                if (!access.has_address && access.base.name == "EIP") {
-                    // LLVM resolves only RIP. With the address-size prefix the address wraps at 32 bits.
+                if (!access.has_address && access.base.name == "EIP" && !access.segment.valid()) {
+                    // LLVM resolves only RIP. With the address-size prefix the address wraps at 32 bits. A segment
+                    // override adds a base that is not known here.
                     access.has_address = true;
                     access.address
                         = truncate_address(ctx.address + ctx.size + static_cast<uint64_t>(access.displacement), 32);
                     note_target_code(out, "memory");
                 }
             } else if (!access.base.valid() && !access.index.valid() && !access.segment.valid()) {
-                // An absolute address. Its displacement is signed, and 32-bit code computes addresses modulo 2^32.
+                // An absolute address. Its displacement is signed, and the address wraps at the address size: 32 bits
+                // in 32-bit code or with the address-size prefix in 64-bit code, 16 bits in 16-bit code.
                 access.has_address = true;
-                access.address = truncate_address(static_cast<uint64_t>(access.displacement), pointer_size * 8);
+                access.address = truncate_address(static_cast<uint64_t>(access.displacement), address_bits(ctx, out));
             }
             const int memory_index = static_cast<int>(out.memory.size());
             set_operand_role(out, index, "base", memory_index);
@@ -333,7 +359,8 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         uint32_t width = operand_size_from_name(name, pointer_size);
         if (starts_with(name, "IRET")) {
             // the instruction pointer, the code segment and the flags; in 64-bit mode also the stack pointer and the
-            // stack segment
+            // stack segment. Outside 64-bit mode this is the return to the same privilege level: one to an outer level
+            // pops the stack pointer and segment too, which the instruction alone does not tell.
             width *= name == "IRET64" || pointer_size == 8 ? 5 : 3;
         } else if (starts_with(name, "LCALL") || starts_with(name, "LRET")) {
             width *= 2; // the far forms move an offset and a selector

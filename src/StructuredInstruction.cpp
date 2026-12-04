@@ -166,10 +166,16 @@ uint32_t RegisterTable::width_bits(unsigned id)
     }
     if (m_triple.isRISCV() && m_register_info.getName(id)[0] == 'X') {
         // RISC-V's integer register classes have a size that depends on XLEN. LLVM 17 and later give none in the MC
-        // tables, and LLVM 15 and 16 give 32 whatever XLEN is, so the triple decides.
+        // tables, and LLVM 15 and 16 give 32 whatever XLEN is, so the triple decides. A pair (`X10_X11`, for Zdinx
+        // and Zacas) is two registers wide.
         const llvm::StringRef name = m_register_info.getName(id);
-        if (name.find('_') == llvm::StringRef::npos) {
-            return m_triple.isArch64Bit() ? 64 : 32;
+        llvm::SmallVector<llvm::StringRef, 4> parts;
+        name.split(parts, '_');
+        const bool all_integer = std::all_of(parts.begin(), parts.end(), [](llvm::StringRef part) {
+            return part.size() >= 2 && part[0] == 'X' && std::isdigit(static_cast<unsigned char>(part[1]));
+        });
+        if (all_integer && parts.size() <= 2) {
+            return static_cast<uint32_t>(parts.size()) * (m_triple.isArch64Bit() ? 64 : 32);
         }
     }
     return chosen;
