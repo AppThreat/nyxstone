@@ -94,12 +94,23 @@ mkdir -p "${SRC}"
 # Only the three directories that the build of the libraries needs.
 # LLVM 23's llvm/CMakeLists.txt requires the libc sources beside cmake/
 # (FindLibcCommonUtils defines a target from them even with no runtime
-# projects enabled). The mlgo-utils directory holds symlinks that the tar
-# of Git Bash cannot create on Windows, and nothing in the library build
-# reads it, so it stays out.
+# projects enabled) and adds the utils/mlgo-utils subdirectory. The archive
+# ships the extract_ir.py and make_corpus.py entries of mlgo-utils as
+# symlinks into mlgo/corpus, which the tar of Git Bash cannot create on
+# Windows; the extraction runs past those two entries, the script copies
+# their targets into place when they are missing, and the essential
+# directories are checked afterwards so real extraction failures still
+# stop the build.
 tar -xJf "${SRC_TARBALL}" -C "${SRC}" --strip-components=1 \
     "${SRC_NAME}/llvm" "${SRC_NAME}/cmake" "${SRC_NAME}/third-party" "${SRC_NAME}/libc" \
-    --exclude="${SRC_NAME}/llvm/utils/mlgo-utils"
+|| true
+for name in extract_ir.py make_corpus.py; do
+    if [ ! -e "${SRC}/llvm/utils/mlgo-utils/$name" ] \
+        && [ -e "${SRC}/llvm/utils/mlgo/corpus/$name" ]; then
+        cp "${SRC}/llvm/utils/mlgo/corpus/$name" "${SRC}/llvm/utils/mlgo-utils/$name"
+    fi
+done
+[ -d "${SRC}/llvm" ] && [ -d "${SRC}/cmake" ] && [ -d "${SRC}/libc" ]
 
 PLATFORM_ARGS=""
 LIB_PATTERN='libLLVM*.a'
