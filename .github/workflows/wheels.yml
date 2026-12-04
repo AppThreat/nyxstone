@@ -86,6 +86,14 @@ jobs:
     timeout-minutes: 240
     permissions:
       contents: read
+    # Hosted macOS arm64 runners are scarce. One lane per ref keeps the arm64 build of a newer
+    # run of the same ref from racing the previous one, and a job waiting in its lane does not
+    # compete for a runner. Every other artifact gets a group unique to this run, which
+    # serializes nothing. A concurrency group keeps at most one job running and one waiting, so
+    # a lane must never hold more than two jobs.
+    concurrency:
+      group: ${{ matrix.artifact == 'macos-arm64' && format('wheels-build-macos-arm64-{0}', github.ref) || format('{0}-{1}', github.run_id, matrix.artifact) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -182,6 +190,14 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    # Like the arm64 builds above, the five arm64 test jobs of a run would race for the scarce
+    # hosted macOS arm64 runners. Each CPython gets its own lane, because one lane for all five
+    # would hold five jobs of this run and concurrency groups cancel every waiting job beyond
+    # the first two. Every other combination gets a group unique to this run, which serializes
+    # nothing.
+    concurrency:
+      group: ${{ matrix.artifact == 'macos-arm64' && format('wheels-test-macos-arm64-{0}-{1}', github.ref, matrix.python) || format('{0}-{1}-{2}', github.run_id, matrix.artifact, matrix.python) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:

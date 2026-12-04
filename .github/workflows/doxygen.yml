@@ -16,9 +16,20 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    # The publish step pushes to the cpp-docs branch, which needs write access. The repository's
+    # default workflow permissions are read, so they have to be raised here.
+    permissions:
+      contents: write
+    # Publish runs push to the cpp-docs branch, so the runs of one ref publish one after another
+    # and two pushes to main cannot race on that branch. Runs of different refs build in
+    # parallel and do not publish. A concurrency group keeps at most one job running and one
+    # waiting, which is enough because every run has a single job.
+    concurrency:
+      group: docs-${{ github.ref }}
+      cancel-in-progress: false
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Packages
       run: sudo apt-get install -y doxygen graphviz
@@ -38,6 +49,8 @@ jobs:
         git fetch origin cpp-docs
         git switch cpp-docs
         git add docs
-        git commit -m "${{ env.CI_COMMIT_MESSAGE }}"
+        # A change to src or include does not always change the generated docs, in which case there
+        # is nothing to commit.
+        git diff --cached --quiet || git commit -m "${{ env.CI_COMMIT_MESSAGE }}"
         git push
 

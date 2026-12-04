@@ -9,6 +9,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# A newer push to the same ref replaces the previous run of that ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux-llvm-15:
     runs-on: ubuntu-24.04
@@ -17,7 +22,7 @@ jobs:
       NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-15/"
       NYXSTONE_LINK_FFI: "1"
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Packages
       run: |
         sudo apt-get update
@@ -34,63 +39,26 @@ jobs:
       run: cargo test
       working-directory: ${{ env.working-dir }}
 
-  mac-llvm-15:
-    runs-on: macos-latest
+  # Hosted macOS arm64 runners are scarce, and a push used to start one job per LLVM version,
+  # more than the pool serves, so most jobs failed after about 25 minutes with "not acquired by
+  # Runner of type hosted". One job per workflow builds and tests the four versions in sequence,
+  # so CI holds a single arm64 runner per ref. The run-level concurrency above keeps one run per
+  # ref, which is all the queueing this job needs: a job-level lane shared by the two workflows
+  # starved both of its members on a live run, while jobs without one acquired runners in the
+  # same minutes.
+  macos:
+    runs-on: macos-15
     env:
       working-dir: ./bindings/rust
     steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@15
-    - name: Build
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@15)" NYXSTONE_LINK_FFI=1 cargo build
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Build and test with every supported LLVM
       working-directory: ${{ env.working-dir }}
-    - name: Run tests
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@15)" NYXSTONE_LINK_FFI=1 cargo test
-      working-directory: ${{ env.working-dir }}
-
-  mac-llvm-16:
-    runs-on: macos-latest
-    env:
-      working-dir: ./bindings/rust
-    steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@16
-    - name: Build
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@16)" NYXSTONE_LINK_FFI=1 cargo build
-      working-directory: ${{ env.working-dir }}
-    - name: Run tests
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@16)" NYXSTONE_LINK_FFI=1 cargo test
-      working-directory: ${{ env.working-dir }}
-
-  mac-llvm-17:
-    runs-on: macos-latest
-    env:
-      working-dir: ./bindings/rust
-    steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@17
-    - name: Build
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@17)" NYXSTONE_LINK_FFI=1 cargo build
-      working-directory: ${{ env.working-dir }}
-    - name: Run tests
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@17)" NYXSTONE_LINK_FFI=1 cargo test
-      working-directory: ${{ env.working-dir }}
-
-  mac-llvm-18:
-    runs-on: macos-latest
-    env:
-      working-dir: ./bindings/rust
-    steps:
-    - uses: actions/checkout@v4
-    - name: Packages
-      run: brew install llvm@18
-    - name: Build
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@18)" NYXSTONE_LINK_FFI=1 cargo build
-      working-directory: ${{ env.working-dir }}
-    - name: Run tests
-      run: NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@18)" NYXSTONE_LINK_FFI=1 cargo test
-      working-directory: ${{ env.working-dir }}
-
+      run: |
+        for version in 15 16 17 18; do
+          echo "::group::LLVM $version"
+          brew install "llvm@$version"
+          NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@$version)" NYXSTONE_LINK_FFI=1 cargo build
+          NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@$version)" NYXSTONE_LINK_FFI=1 cargo test
+          echo "::endgroup::"
+        done
