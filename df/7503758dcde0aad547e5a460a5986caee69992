@@ -1,0 +1,18 @@
+.github/workflows/cpp.yml
+  h_6a4cc5cdf68def 14
+.github/workflows/python.yml
+  h_6a4cc5cdf68def 11
+.github/workflows/rust.yml
+  h_6a4cc5cdf68def 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "df7503758dcde0aad547e5a460a5986caee69992",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
