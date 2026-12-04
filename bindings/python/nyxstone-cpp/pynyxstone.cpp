@@ -38,7 +38,7 @@ NAMESPACE_BEGIN(detail)
 template <> struct type_caster<Text> {
     NB_TYPE_CASTER(Text, const_name("str | bytes"))
 
-    bool from_python(handle src, uint8_t flags, cleanup_list* cleanup) noexcept
+    bool from_python(handle src, uint8_t, cleanup_list*) noexcept
     {
         if (PyBytes_Check(src.ptr())) {
             char* data = nullptr;
@@ -55,11 +55,20 @@ template <> struct type_caster<Text> {
             }
             return true;
         }
-        make_caster<std::string> inner;
-        if (!inner.from_python(src, flags, cleanup)) {
+        if (!PyUnicode_Check(src.ptr())) {
             return false;
         }
-        value.value = std::move(inner.value);
+        Py_ssize_t size = 0;
+        const char* data = PyUnicode_AsUTF8AndSize(src.ptr(), &size);
+        if (data == nullptr) {
+            PyErr_Clear(); // f. i. a lone surrogate, which has no UTF-8 form
+            return false;
+        }
+        try {
+            value.value.assign(data, static_cast<size_t>(size));
+        } catch (...) {
+            return false;
+        }
         return true;
     }
 };
@@ -108,6 +117,19 @@ template <> struct type_caster<ByteInput> {
 
 NAMESPACE_END(detail)
 NAMESPACE_END(NB_NAMESPACE)
+
+// The assembly text that an Instruction stores is returned as str, so bytes given for it must be valid UTF-8.
+std::string checked_assembly(Text&& assembly)
+{
+    PyObject* decoded
+        = PyUnicode_DecodeUTF8(assembly.value.data(), static_cast<Py_ssize_t>(assembly.value.size()), "strict");
+    if (decoded == nullptr) {
+        PyErr_Clear();
+        throw nb::value_error("the assembly text is not valid UTF-8");
+    }
+    Py_DECREF(decoded);
+    return std::move(assembly.value);
+}
 
 class NyxstoneError {
 public:
@@ -227,7 +249,8 @@ NB_MODULE(nyxstone_cpp, m)
         .def(
             "__init__",
             [](Nyxstone::Instruction* self, uint64_t address, Text assembly, ByteInput bytes) {
-                new (self) Nyxstone::Instruction { address, std::move(assembly.value), std::move(bytes.value) };
+                std::string text = checked_assembly(std::move(assembly));
+                new (self) Nyxstone::Instruction { address, std::move(text), std::move(bytes.value) };
             },
             "address"_a, "assembly"_a, "bytes"_a)
         .def_rw("address", &Nyxstone::Instruction::address, "The address of the instruction")
@@ -238,7 +261,7 @@ NB_MODULE(nyxstone_cpp, m)
             "The assembled bytes of the instruction")
         .def_prop_rw(
             "assembly", [](const Nyxstone::Instruction& self) { return self.assembly; },
-            [](Nyxstone::Instruction& self, Text assembly) { self.assembly = std::move(assembly.value); },
+            [](Nyxstone::Instruction& self, Text assembly) { self.assembly = checked_assembly(std::move(assembly)); },
             "The assembly of the instruction")
         .def("__eq__",
             [](const Nyxstone::Instruction& self, const Nyxstone::Instruction& other) { return self == other; })

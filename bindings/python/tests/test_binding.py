@@ -232,6 +232,10 @@ def test_instruction_equality_repr_and_attributes():
     assert (first.assembly, first.bytes) == ("int3", [0xCC])
     raises(TypeError, lambda: setattr(first, "bytes", b"\xcc"))
     raises(TypeError, lambda: setattr(first, "assembly", None))
+    # bytes that are no UTF-8 cannot be returned as str, so they are refused
+    raises(ValueError, lambda: setattr(first, "assembly", b"\xff"))
+    raises(ValueError, lambda: Instruction(1, b"\xff", [0x90]))
+    assert first.assembly == "int3"
 
 
 def test_instruction_compared_with_another_type_is_a_type_error():
