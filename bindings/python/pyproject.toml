@@ -9,7 +9,7 @@ description = "Python bindings for the nyxstone assembler and disassembler, with
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 authors = [
     { name = "AppThreat", email = "cloud@appthreat.com" },
     { name = "emproof B.V.", email = "oss@emproof.com" },
