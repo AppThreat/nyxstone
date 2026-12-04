@@ -47,7 +47,12 @@ template <> struct type_caster<Text> {
                 PyErr_Clear();
                 return false;
             }
-            value.value.assign(data, static_cast<size_t>(size));
+            // from_python is noexcept: an allocation failure must not reach std::terminate
+            try {
+                value.value.assign(data, static_cast<size_t>(size));
+            } catch (...) {
+                return false;
+            }
             return true;
         }
         make_caster<std::string> inner;
@@ -78,13 +83,20 @@ template <> struct type_caster<ByteInput> {
             make_caster<uint8_t> element;
             ok = element.from_python(item, flags, cleanup);
             if (ok) {
-                value.value.push_back(element.value);
+                // from_python is noexcept: an allocation failure must not reach std::terminate
+                try {
+                    value.value.push_back(element.value);
+                } catch (...) {
+                    ok = false;
+                }
             }
             Py_DECREF(item);
             if (!ok) {
                 break;
             }
         }
+        // An exception from the iterator itself (including KeyboardInterrupt) ends the conversion. A caster cannot
+        // pass it on, so the call fails with nanobind's TypeError for the argument.
         if (PyErr_Occurred()) {
             PyErr_Clear();
             ok = false;
@@ -219,8 +231,15 @@ NB_MODULE(nyxstone_cpp, m)
             },
             "address"_a, "assembly"_a, "bytes"_a)
         .def_rw("address", &Nyxstone::Instruction::address, "The address of the instruction")
-        .def_rw("bytes", &Nyxstone::Instruction::bytes, "The assembled bytes of the instruction")
-        .def_rw("assembly", &Nyxstone::Instruction::assembly, "The assembly of the instruction")
+        // The setters take the same inputs as the constructor: any iterable of byte values, and str or bytes.
+        .def_prop_rw(
+            "bytes", [](const Nyxstone::Instruction& self) { return self.bytes; },
+            [](Nyxstone::Instruction& self, ByteInput bytes) { self.bytes = std::move(bytes.value); },
+            "The assembled bytes of the instruction")
+        .def_prop_rw(
+            "assembly", [](const Nyxstone::Instruction& self) { return self.assembly; },
+            [](Nyxstone::Instruction& self, Text assembly) { self.assembly = std::move(assembly.value); },
+            "The assembly of the instruction")
         .def("__eq__",
             [](const Nyxstone::Instruction& self, const Nyxstone::Instruction& other) { return self == other; })
         .def("__repr__", [](const Nyxstone::Instruction& i) {

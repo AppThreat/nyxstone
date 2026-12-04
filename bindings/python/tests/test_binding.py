@@ -226,6 +226,12 @@ def test_instruction_equality_repr_and_attributes():
     first.bytes = [1, 2]
     assert (first.address, first.assembly, first.bytes) == (7, "x", [1, 2])
     raises(TypeError, lambda: setattr(first, "address", "x"))
+    # the setters take what the constructor takes
+    first.assembly = b"int3"
+    first.bytes = bytearray([0xCC])
+    assert (first.assembly, first.bytes) == ("int3", [0xCC])
+    raises(TypeError, lambda: setattr(first, "bytes", b"\xcc"))
+    raises(TypeError, lambda: setattr(first, "assembly", None))
 
 
 def test_instruction_compared_with_another_type_is_a_type_error():
