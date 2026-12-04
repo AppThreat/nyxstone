@@ -94,9 +94,12 @@ mkdir -p "${SRC}"
 # Only the three directories that the build of the libraries needs.
 # LLVM 23's llvm/CMakeLists.txt requires the libc sources beside cmake/
 # (FindLibcCommonUtils defines a target from them even with no runtime
-# projects enabled).
+# projects enabled). The mlgo-utils directory holds symlinks that the tar
+# of Git Bash cannot create on Windows, and nothing in the library build
+# reads it, so it stays out.
 tar -xJf "${SRC_TARBALL}" -C "${SRC}" --strip-components=1 \
-    "${SRC_NAME}/llvm" "${SRC_NAME}/cmake" "${SRC_NAME}/third-party" "${SRC_NAME}/libc"
+    "${SRC_NAME}/llvm" "${SRC_NAME}/cmake" "${SRC_NAME}/third-party" "${SRC_NAME}/libc" \
+    --exclude="${SRC_NAME}/llvm/utils/mlgo-utils"
 
 PLATFORM_ARGS=""
 LIB_PATTERN='libLLVM*.a'
