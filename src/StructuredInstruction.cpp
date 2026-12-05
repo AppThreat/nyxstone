@@ -18,11 +18,8 @@ namespace {
 
     std::vector<unsigned> implicit_registers(const llvm::MCInstrDesc& desc, bool uses)
     {
-        std::vector<unsigned> result;
-        for (const llvm::MCPhysReg reg : uses ? desc.implicit_uses() : desc.implicit_defs()) {
-            result.push_back(reg);
-        }
-        return result;
+        const llvm::ArrayRef<llvm::MCPhysReg> registers = uses ? desc.implicit_uses() : desc.implicit_defs();
+        return { registers.begin(), registers.end() };
     }
 
     void add_unique(std::vector<RegisterAccess>& list, const RegisterRef& reg, bool implicit, bool clears_upper)
