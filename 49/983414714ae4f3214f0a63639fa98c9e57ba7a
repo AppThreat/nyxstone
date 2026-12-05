@@ -1,0 +1,23 @@
+bindings/python/README.md
+  s_4103536ba0bfe0::t_b130771fbb5e9a 42
+bindings/python/nyxstone/_version.py
+  s_4103536ba0bfe0::t_70649f1f419eea 3
+bindings/python/pyproject.toml
+  s_4103536ba0bfe0::t_ebe061ab0c1a7f 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49983414714ae4f3214f0a63639fa98c9e57ba7a",
+  "prompts": {},
+  "sessions": {
+    "s_4103536ba0bfe0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5042ca09-950d-4459-9876-d8af3a8c84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
