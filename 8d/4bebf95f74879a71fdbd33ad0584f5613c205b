@@ -1,0 +1,46 @@
+src/StructuredInstruction.cpp
+  s_4103536ba0bfe0::t_775100c50a3116 63,133-134,297
+  s_4103536ba0bfe0::t_954311a022d9f0 161-162
+cmake/FindLLVM-Wrapper.cmake
+  s_4103536ba0bfe0::t_daedd2f881df97 103-104
+src/StructuredAArch64.cpp
+  s_4103536ba0bfe0::t_775100c50a3116 38,79,149,164,209,212,246,252,255,258,261,265,276,282
+  s_4103536ba0bfe0::t_954311a022d9f0 160
+bindings/python/THIRD_PARTY_NOTICES
+  s_4103536ba0bfe0::t_daedd2f881df97 9
+src/StructuredMips.cpp
+  s_4103536ba0bfe0::t_775100c50a3116 72,108-109,113,118,173
+bindings/rust/tests/validation.rs
+  s_4103536ba0bfe0::t_daedd2f881df97 1287
+src/StructuredPPC.cpp
+  s_4103536ba0bfe0::t_775100c50a3116 63
+src/StructuredRISCV.cpp
+  s_4103536ba0bfe0::t_775100c50a3116 170,181
+  s_4103536ba0bfe0::t_653a4bf72769e2 95-97,125
+  s_4103536ba0bfe0::t_954311a022d9f0 210
+src/StructuredARM.cpp
+  s_4103536ba0bfe0::t_775100c50a3116 60,63,125-126,145,147,189,341,347,359,369,419-420,451,462
+bindings/rust/build.rs
+  s_4103536ba0bfe0::t_e568f17fc94943 57
+src/StructuredTarget.h
+  s_4103536ba0bfe0::t_775100c50a3116 92
+  s_4103536ba0bfe0::t_a50e3db9bbd9af 96
+src/StructuredX86.cpp
+  s_4103536ba0bfe0::t_775100c50a3116 86,95,121,216-217,231,251,354-356,359,364
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8d4bebf95f74879a71fdbd33ad0584f5613c205b",
+  "prompts": {},
+  "sessions": {
+    "s_4103536ba0bfe0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5042ca09-950d-4459-9876-d8af3a8c84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
