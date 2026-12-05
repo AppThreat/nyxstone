@@ -114,6 +114,26 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         out.is_syscall = true;
         note_target_code(out, "flag:syscall");
     }
+    // LLVM's tables give branches and jumps an implicit definition of $at because the assembler may expand them
+    // through it. The instruction itself writes no $at.
+    remove_implicit_register(out.regs_written, ctx.regs.find("AT"));
+    remove_implicit_register(out.regs_written, ctx.regs.find("AT_64"));
+
+    // `b` is the assembler's unconditional branch; the ISA encodes it as `beq $zero, $zero`, which the decoder
+    // makes, so the encoded operands decide: two zero registers read nothing and branch always.
+    if (name.starts_with("BEQ") && out.is_conditional_branch && ctx.inst.getNumOperands() >= 2) {
+        const unsigned zero32 = ctx.regs.find("ZERO");
+        const unsigned zero64 = ctx.regs.find("ZERO_64");
+        bool both_zero = true;
+        for (unsigned index = 0; index < 2; ++index) {
+            const unsigned id = ctx.is_reg(index) ? ctx.reg_id(index) : 0;
+            both_zero = both_zero && id != 0 && (id == zero32 || id == zero64);
+        }
+        if (both_zero) {
+            out.is_conditional_branch = false;
+            out.is_branch = true;
+        }
+    }
     // `jr $ra` is the return, and LLVM has a separate pseudo-instruction for it that the disassembler never makes.
     if (!out.is_return && (name.starts_with("JR") || name.starts_with("JALR")) && !name.starts_with("JRADD")) {
         bool reads_ra = false;
@@ -137,6 +157,23 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "delay_slot");
     }
     ctx.state.delay_slot_pending = out.has_delay_slot;
+
+    // `pref hint, offset(base)` names an address that it never accesses architecturally and cannot fault on (MIPS32
+    // ISA manual, PREF). LLVM's tables mark it neither a load nor a store.
+    if (name.starts_with("PREF") && ctx.inst.getNumOperands() == 3 && ctx.is_reg(0) && ctx.is_imm(1) && ctx.is_imm(2)) {
+        MemoryAccess hint;
+        hint.direction = AccessDirection::None;
+        hint.base = ctx.regs.get(ctx.reg_id(0));
+        hint.displacement = ctx.imm(1);
+        hint.first_operand = 0;
+        hint.operand_count = 2;
+        hint.decomposed = true;
+        set_operand_role(out, 0, "base", 0);
+        set_operand_role(out, 1, "displacement", 0);
+        set_operand_role(out, 2, "hint", -1);
+        out.memory.push_back(std::move(hint));
+        return;
+    }
 
     if (!out.may_load && !out.may_store) {
         return;

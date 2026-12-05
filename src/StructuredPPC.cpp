@@ -152,6 +152,21 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
         set_operand_role(out, start, "base", 0);
         set_operand_role(out, start + 1, "index", 0);
     }
+    // `lmw` and `stmw` move the registers from RT to R31, one word each (Power ISA, Book I, Load/Store Multiple
+    // Word).
+    unsigned first = 0;
+    if (name_in(ctx.name, { "LMW", "STMW" }) && ctx.is_reg(0) && access.operand_count == 2
+        && !llvm::StringRef(ctx.regs.info().getName(ctx.reg_id(0))).drop_front(1).getAsInteger(10, first)
+        && first < 32) {
+        access.width_bytes = (32 - first) * 4;
+        access.width_source = "opcode";
+        access.decomposed = true;
+        std::vector<RegisterAccess>& moved = ctx.name == "LMW" ? out.regs_written : out.regs_read;
+        for (unsigned reg = first + 1; reg < 32; ++reg) {
+            add_register(moved, ctx.regs.get(ctx.regs.find("R" + std::to_string(reg))), true);
+        }
+        note_target_code(out, "move_multiple");
+    }
     out.memory.push_back(std::move(access));
 }
 

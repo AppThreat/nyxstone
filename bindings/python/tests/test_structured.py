@@ -8,7 +8,7 @@ read off the instruction's text and the architecture manual, and not copied from
 Run with `pytest bindings/python/tests/test_structured.py` or `python bindings/python/tests/test_structured.py`.
 """
 
-from nyxstone import Nyxstone, structured_to_dict
+from nyxstone import InstructionKind, Nyxstone, structured_to_dict
 
 # Feature strings the corpus consumers decode these architectures with.
 AARCH64_FEATURES = "+v9.5a,+lse,+rcpc,+crc,+aes,+sha2,+sve,+sve2"
@@ -747,6 +747,146 @@ def test_dict_form_is_plain_data():
     assert data["memory"][0]["displacement"] == -1
 
 
+# ------------------------------------------------------------------------------------------------------------
+# Classification the LLVM tables get wrong or leave raw
+
+def test_mips_b_is_an_unconditional_branch():
+    # The ISA encodes `b` as `beq $zero, $zero` (MIPS32 ISA manual, "Branch"), and the encoded operands decide:
+    # LLVM's analysis calls every BEQ conditional. The bytes are the little-endian word 0x10000014, whose offset
+    # field 20 reads against the delay-slot PC: 0x1004 + 80 = 0x1054.
+    (b,) = decode("mips64el-unknown-linux-gnu", "", 0x1000, "14000010")
+    assert b.assembly == "b 84"
+    assert b.kind == InstructionKind.Branch
+    assert b.branch_target == 0x1054
+
+
+def test_mips_j_and_jal_targets_join_the_jump_region():
+    # The manual (MIPS32 ISA manual, "Jump") puts the target at the upper four bits of the delay-slot PC joined
+    # with the shifted field; at 0x81000000 that is 0x80000014 for the printed `j 20`. Little-endian words
+    # 0x08000008 and 0x0c000005.
+    nyx = Nyxstone("mips64el-unknown-linux-gnu")
+    (j,) = nyx.disassemble_to_structured(list(bytes.fromhex("05000008")), 0x81000000)
+    assert j.assembly == "j 20"
+    assert j.branch_target == 0x80000014
+    (jal,) = nyx.disassemble_to_structured(list(bytes.fromhex("0500000c")), 0x81000000)
+    assert jal.assembly == "jal 20"
+    assert jal.branch_target == 0x80000014
+    assert jal.kind == InstructionKind.Call
+
+
+def test_riscv_jalr_names_no_target():
+    # `jalr`'s destination is rs1 + imm; LLVM types the immediate PC-relative, and the analysis resolves a direct
+    # target out of it. Assembled from the RISC-V manual's JALR layout: jalr a0, 0(a1).
+    (jalr,) = decode("riscv64-unknown-linux-gnu", RISCV_FEATURES, 0x1000, "e7 05 05 00".replace(" ", ""))
+    assert jalr.assembly == "jalr a1, a0"
+    assert jalr.has_branch_target is False
+    assert jalr.branch_target == 0
+    assert jalr.kind == InstructionKind.IndirectCall
+    assert jalr.regs_read[0].reg.asm_name == "a0"
+    assert jalr.regs_written[0].reg.asm_name == "a1"
+
+
+def test_x86_32_bit_writes_carry_no_clears_upper():
+    # In 32-bit mode the register halves the analysis clears do not architecturally exist; the register tables are
+    # the 64-bit ones regardless of the mode. `push eax` writes ESP, and `mov eax, 1` clears nothing.
+    nyx = Nyxstone("i686-linux-gnu")
+    (push,) = nyx.disassemble_to_structured(list(bytes.fromhex("50")), 0x1000)
+    assert all(access.clears_upper is False for access in push.regs_written)
+    (mov,) = nyx.disassemble_to_structured(list(bytes.fromhex("b8 01 00 00 00".replace(" ", ""))), 0x1000)
+    assert mov.regs_written[0].reg.asm_name == "eax"
+    assert mov.regs_written[0].clears_upper is False
+
+
+def test_x86_bit_scan_keeps_the_destination_read():
+    # On a zero source BSF and BSR leave the destination unchanged (AMD64 APM volume 3, BSF and BSR; Intel calls the
+    # result undefined), and LLVM ties the destination to model it, so the old value is read. LZCNT, TZCNT and POPCNT
+    # always write a defined result and read the source only. Bytes: bsr esi, ecx and lzcnt eax, ecx.
+    nyx = Nyxstone("x86_64-linux-gnu")
+    (insn,) = nyx.disassemble_to_structured(list(bytes.fromhex("0fbdf1")), 0x1000)
+    assert insn.assembly == "bsr esi, ecx"
+    assert {entry.reg.asm_name for entry in insn.regs_read} == {"esi", "ecx"}
+    (insn,) = nyx.disassemble_to_structured(list(bytes.fromhex("f30fbdc1")), 0x1000)
+    assert insn.assembly == "lzcnt eax, ecx"
+    assert {entry.reg.asm_name for entry in insn.regs_read} == {"ecx"}
+
+
+def test_aarch64_w_register_writes_clear_the_upper_half():
+    # Writing a W register zeroes bits 63:32 of the X register (Arm ARM, B1.2.1). Bytes: mov w0, w1.
+    (mov,) = decode("aarch64-linux-gnu", "", 0x1000, "e003012a")
+    assert mov.regs_written[0].reg.asm_name == "w0"
+    assert mov.regs_written[0].clears_upper is True
+
+
+def test_x86_string_instructions_advance_the_pointers_the_operands_name():
+    # In 64-bit code MOVS reads and advances RSI and RDI, and a REP prefix reads and counts down RCX (Intel SDM,
+    # MOVS and REP). Bytes: movsb and rep stosq.
+    nyx = Nyxstone("x86_64-linux-gnu")
+    (movs,) = nyx.disassemble_to_structured(list(bytes.fromhex("a4")), 0x1000)
+    assert {entry.reg.asm_name for entry in movs.regs_written} == {"rsi", "rdi"}
+    assert not {"esi", "edi"} & {entry.reg.asm_name for entry in movs.regs_read}
+    (stos,) = nyx.disassemble_to_structured(list(bytes.fromhex("f348ab")), 0x1000)
+    assert {"rdi", "rcx"} <= {entry.reg.asm_name for entry in stos.regs_written}
+    assert {"rdi", "rax", "rcx"} <= {entry.reg.asm_name for entry in stos.regs_read}
+    # Without the prefix the count register is untouched.
+    (single,) = nyx.disassemble_to_structured(list(bytes.fromhex("48ab")), 0x1000)
+    assert "rcx" not in {entry.reg.asm_name for entry in single.regs_read}
+
+
+def test_x87_fxch_writes_both_registers():
+    # FXCH exchanges ST(0) and ST(i) (Intel SDM, FXCH). Bytes: fxch st(1).
+    (fxch,) = decode("i686-linux-gnu", "", 0x1000, "d9c9")
+    written = {entry.reg.asm_name for entry in fxch.regs_written}
+    read = {entry.reg.asm_name for entry in fxch.regs_read}
+    assert {"st", "st(1)"} <= written
+    assert {"st", "st(1)"} <= read
+
+
+def test_arm_bx_lr_reads_the_link_register():
+    # `bx lr` branches to the address in LR (Arm ARM, BX). Bytes: the ARM-state word 0xe12fff1e.
+    (bx,) = decode("armv7-linux-gnueabihf", "", 0x1000, "1eff2fe1")
+    assert bx.assembly == "bx lr"
+    assert bx.kind == InstructionKind.Return
+    assert [entry.reg.asm_name for entry in bx.regs_read] == ["lr"]
+
+
+def test_thumb_vldr_reads_pc_as_thumb_state_does():
+    # A literal load in Thumb state reads Align(PC, 4) where PC is the address plus 4 (Arm ARM, VLDR and A2.3.1):
+    # at 0x1000 that is 0x1004 + 44 = 0x1030. ARM state reads the address plus 8: 0x1034. Bytes: vldr d7, [pc, #44].
+    (thumb,) = decode("thumbv7-linux-gnueabihf", "", 0x1000, "9fed0b7b")
+    assert thumb.memory[0].address == 0x1030
+    (arm,) = decode("armv7-linux-gnueabihf", "", 0x1000, "0b7b9fed")
+    assert arm.memory[0].address == 0x1034
+
+
+def test_mips_branches_write_no_assembler_temporary():
+    # LLVM gives branches an implicit $at definition for the assembler's expansions; the instructions write no
+    # register (MIPS32 ISA manual, BEQ and BC1F). Bytes: b 24 and bc1f $fcc1, 24 (little endian).
+    nyx = Nyxstone("mipsel-linux-gnu")
+    for word in ("05000010", "05000445"):
+        insn = nyx.disassemble_to_structured(list(bytes.fromhex(word)), 0x1000)[0]
+        assert insn.regs_written == []
+
+
+def test_ppc_move_multiple_covers_every_register_to_r31():
+    # lmw RT, D(RA) loads the registers RT to R31 from consecutive words (Power ISA, Book I, Load Multiple Word).
+    # Bytes: lmw 28, -16(1) and stmw 28, -16(1), little endian.
+    nyx = Nyxstone("powerpc64le-linux-gnu")
+    (lmw,) = nyx.disassemble_to_structured(list(bytes.fromhex("f0ff81bb")), 0x1000)
+    assert lmw.assembly == "lmw 28, -16(1)"
+    assert lmw.memory_incomplete is False
+    assert lmw.memory[0].width_bytes == 16
+    assert {entry.reg.asm_name for entry in lmw.regs_written} == {"r28", "r29", "r30", "r31"}
+    (stmw,) = nyx.disassemble_to_structured(list(bytes.fromhex("f0ff81bf")), 0x1000)
+    assert {entry.reg.asm_name for entry in stmw.regs_read} >= {"r1", "r28", "r29", "r30", "r31"}
+
+
+def test_x86_64_bit_writes_keep_clears_upper():
+    (mov,) = decode("x86_64-linux-gnu", "", 0x1000, "b801000000")
+    assert mov.regs_written[0].reg.asm_name == "eax"
+    assert mov.regs_written[0].clears_upper is True
+
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
@@ -759,3 +899,70 @@ if __name__ == "__main__":
             else:
                 print("ok  ", name)
     raise SystemExit(1 if failures else 0)
+
+
+def test_register_tuples_stand_for_their_members():
+    # st1 {v0.16b, v1.16b}, [x0] stores both vectors (Arm ARM, ST1 multiple structures); LLVM names the pair Q0_Q1.
+    (st1,) = decode("aarch64-linux-gnu", "", 0x1000, "00a0004c")
+    assert regs(st1.regs_read) == {"q0", "q1", "x0"}
+
+
+def test_arm_mov_pc_lr_reads_lr_and_writes_pc():
+    # The ARM-state word 0xe1a0f00e is `mov pc, lr`, whose MCInst carries only the predicate.
+    (mov,) = decode("armv7-linux-gnueabihf", "", 0x1000, "0ef0a0e1")
+    assert mov.assembly == "mov pc, lr"
+    assert mov.kind == InstructionKind.Return
+    assert regs(mov.regs_read) == {"lr"}
+    assert regs(mov.regs_written) == {"pc"}
+
+
+def test_arm_blx_immediate_writes_the_link_register():
+    # BLX (immediate) writes the return address to LR (Arm ARM, BL, BLX (immediate)). Bytes: blx #256.
+    (blx,) = decode("armv7-linux-gnueabihf", "", 0x1000, "400000fa")
+    assert blx.kind == InstructionKind.Call
+    assert "lr" in regs(blx.regs_written)
+
+
+def test_thumb_ldm_writes_back_a_base_outside_the_list():
+    # Thumb-1 LDM writes the base back unless the base is in the list (Arm ARM, LDM, encoding T1).
+    (ldm,) = decode("thumbv7-linux-gnueabihf", "", 0x1000, "92ca")
+    assert ldm.assembly == "ldm r2!, {r1, r4, r7}"
+    assert regs(ldm.regs_written) == {"r1", "r4", "r7", "r2"}
+    (kept,) = decode("thumbv7-linux-gnueabihf", "", 0x1000, "16ca")
+    assert kept.assembly == "ldm r2, {r1, r2, r4}"
+    assert kept.memory[0].writeback.name == "None_"
+
+
+def test_arm_unprivileged_halfword_loads_are_post_indexed():
+    # LDRHT accesses the base and then adds the offset (Arm ARM, LDRHT, encoding A1). Bytes: ldrht r1, [r2], #4.
+    (ldrht,) = decode("armv7-linux-gnueabihf", "", 0x1000, "b410f2e0")
+    assert ldrht.memory[0].displacement == 0
+    assert ldrht.memory[0].writeback.name == "PostIndex"
+
+
+def test_x86_enter_and_x87_top_of_stack():
+    # ENTER pushes the frame pointer and moves both pointers (Intel SDM, ENTER); FADD ST(0), ST(i) reads and writes
+    # ST(0) (Intel SDM, FADD). Bytes: enter 16, 0 and fadd st, st(2).
+    (enter,) = decode("x86_64-linux-gnu", "", 0x1000, "c8100000")
+    assert {"rsp", "rbp"} <= regs(enter.regs_written)
+    assert enter.memory[0].displacement == -8
+    assert enter.memory[0].width_bytes == 8
+    (fadd,) = decode("x86_64-linux-gnu", "", 0x1000, "d8c2")
+    assert {"st", "st(2)"} <= regs(fadd.regs_read)
+    assert "st" in regs(fadd.regs_written)
+
+
+def test_mips_pref_names_an_address_it_does_not_access():
+    # pref hint, offset(base) (MIPS32 ISA manual, PREF). Bytes: pref 0, 16($4), little endian.
+    (pref,) = decode("mipsel-linux-gnu", "", 0x1000, "100080cc")
+    (access,) = pref.memory
+    assert access.direction.name == "None_"
+    assert access.base.asm_name == "$4"
+    assert access.displacement == 16
+
+
+def test_ppc_ra_zero_reads_no_register():
+    # In a D-form access RA = 0 means the value 0, not R0 (Power ISA, Book I, 1.10.3). Bytes: ld 3, 8(0).
+    (ld,) = decode("powerpc64le-linux-gnu", "", 0x1000, "080060e8")
+    assert regs(ld.regs_read) == set()
+    assert ld.memory[0].address == 8

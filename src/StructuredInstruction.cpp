@@ -42,6 +42,24 @@ namespace {
 // Register tuples (`X0_X1`, `R0_R1`, `D0_D1`, `LR_XZR`, `X10_PD`, PPC register pairs) are super-registers in LLVM's
 // tables but not registers that code names, so the family search skips them. A tuple's name joins the names of two
 // registers with underscores.
+void RegisterTable::tuple_members(unsigned id, llvm::SmallVectorImpl<unsigned>& members)
+{
+    // Only the tuples whose name joins the names of their members; the PowerPC pairs and accumulators keep their own
+    // name.
+    const llvm::StringRef name = m_register_info.getName(id);
+    if (id == 0 || name.find('_') == llvm::StringRef::npos || !is_tuple(id)) {
+        return;
+    }
+    llvm::SmallVector<llvm::StringRef, 8> parts;
+    name.split(parts, '_');
+    for (const llvm::StringRef part : parts) {
+        const unsigned member = find(part);
+        if (member != 0) {
+            members.push_back(member);
+        }
+    }
+}
+
 bool RegisterTable::is_tuple(unsigned id)
 {
     const llvm::StringRef name = m_register_info.getName(id);
@@ -90,6 +108,8 @@ const RegisterRef& RegisterTable::get(unsigned id)
     ref.is_zero = (m_triple.isAArch64() && (llvm_name == "XZR" || llvm_name == "WZR"))
         || (m_triple.isMIPS() && (llvm_name == "ZERO" || llvm_name == "ZERO_64"))
         || (m_triple.isRISCV() && llvm_name == "X0")
+        // PowerPC ZERO and ZERO8 are the RA = 0 operand, which reads the value 0 and not R0.
+        || (m_triple.isPPC() && (llvm_name == "ZERO" || llvm_name == "ZERO8"))
         // x86 `eiz` and `riz` are the "no index register" placeholders that the disassembler shows in `lea esi, [esi +
         // eiz]`.
         || (m_triple.isX86() && (llvm_name == "EIZ" || llvm_name == "RIZ"));
@@ -200,6 +220,18 @@ bool is_ordering_only(const Context& ctx)
         }
     }
     return true;
+}
+
+void add_register(std::vector<RegisterAccess>& list, const RegisterRef& reg, bool implicit)
+{
+    add_unique(list, reg, implicit, false);
+}
+
+void remove_implicit_register(std::vector<RegisterAccess>& list, unsigned reg)
+{
+    list.erase(std::remove_if(list.begin(), list.end(),
+                   [&](const RegisterAccess& entry) { return entry.implicit && entry.reg.id == reg; }),
+        list.end());
 }
 
 void note_target_code(StructuredInstruction& out, const char* what)
@@ -329,11 +361,21 @@ StructuredInstruction StructuredBuilder::build(
         if (operand.kind != OperandKind::Register) {
             continue;
         }
-        if (operand.is_def) {
-            add_unique(out.regs_written, operand.reg, false, false);
+        // A register tuple (`Q0_Q1` for `st1 {v0.16b, v1.16b}`) stands for its members, which are what the
+        // instruction reads or writes.
+        llvm::SmallVector<unsigned, 4> members;
+        m_regs.tuple_members(operand.reg.id, members);
+        if (members.empty()) {
+            members.push_back(operand.reg.id);
         }
-        if (operand.is_use) {
-            add_unique(out.regs_read, operand.reg, false, false);
+        for (const unsigned member : members) {
+            const RegisterRef& reg = member == operand.reg.id ? operand.reg : m_regs.get(member);
+            if (operand.is_def) {
+                add_unique(out.regs_written, reg, false, false);
+            }
+            if (operand.is_use) {
+                add_unique(out.regs_read, reg, false, false);
+            }
         }
     }
 
@@ -341,10 +383,12 @@ StructuredInstruction StructuredBuilder::build(
     const std::vector<unsigned> implicit_defs = implicit_registers(desc, false);
 
     // Writes that clear the rest of their family. The mask holds one bit per explicit definition, then one per
-    // implicit definition, in that order.
+    // implicit definition, in that order. A 32-bit x86 has no upper half to clear: its register tables are the
+    // 64-bit ones, so the analysis reports a clearing write to EAX that the architecture does not have.
     llvm::APInt clears(static_cast<unsigned>(std::max<size_t>(1, num_defs + implicit_defs.size())), 0);
     bool any_clears = false;
-    if (analysis != nullptr && num_defs + implicit_defs.size() > 0) {
+    const bool x86_32 = m_triple.getArch() == llvm::Triple::x86;
+    if (analysis != nullptr && !x86_32 && num_defs + implicit_defs.size() > 0) {
         any_clears = analysis->clearsSuperRegisters(m_register_info, inst, clears);
     }
     if (any_clears) {
