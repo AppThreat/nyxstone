@@ -1,0 +1,24 @@
+.github/workflows/rust.yml
+  s_4103536ba0bfe0::t_e39a200bbede2f 28-34,36,51-52
+  s_4103536ba0bfe0::t_d8ca39bfeeaf7e 53-54
+.github/workflows/cpp.yml
+  s_4103536ba0bfe0::t_e39a200bbede2f 23-29,31,55-58,66
+.github/workflows/python.yml
+  s_4103536ba0bfe0::t_e39a200bbede2f 20-26,28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4de6340fb1e19383344e3b5ef178658390c8c3c9",
+  "prompts": {},
+  "sessions": {
+    "s_4103536ba0bfe0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5042ca09-950d-4459-9876-d8af3a8c84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
