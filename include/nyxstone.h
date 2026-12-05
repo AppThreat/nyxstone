@@ -110,8 +110,7 @@ public:
     /// @param instruction_info Instruction information for the given triple.
     /// @param subtarget_info Information about the subtarget, created with @p cpu and @p features.
     /// @param instruction_printer Instruction printer for the given architecture.
-    Nyxstone(llvm::Triple&& triple, const llvm::Target& target,
-        std::unique_ptr<llvm::MCTargetOptions>&& target_options,
+    Nyxstone(llvm::Triple&& triple, const llvm::Target& target, std::unique_ptr<llvm::MCTargetOptions>&& target_options,
         std::unique_ptr<llvm::MCRegisterInfo>&& register_info, std::unique_ptr<llvm::MCAsmInfo>&& assembler_info,
         std::unique_ptr<llvm::MCInstrInfo>&& instruction_info, std::unique_ptr<llvm::MCSubtargetInfo>&& subtarget_info,
         std::unique_ptr<llvm::MCInstPrinter>&& instruction_printer,
