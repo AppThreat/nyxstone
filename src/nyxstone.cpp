@@ -80,7 +80,6 @@ tl::expected<std::unique_ptr<Nyxstone>, std::string> NyxstoneBuilder::build()
         return tl::unexpected("Invalid architecture / LLVM target triple");
     }
 
-
     std::string lookup_target_error;
     const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, lookup_target_error);
     if (target == nullptr) {
@@ -361,8 +360,8 @@ namespace {
 
     // Gives whether a fixup refers to one of the external symbols. The linker resolves such a fixup, so it is
     // neither an undefined label nor subject to the label validators.
-    bool refers_to_extern(const llvm::MCFixup& fixup, const llvm::MCAssembler& assembler,
-        const std::vector<std::string>& externs)
+    bool refers_to_extern(
+        const llvm::MCFixup& fixup, const llvm::MCAssembler& assembler, const std::vector<std::string>& externs)
     {
         if (externs.empty() || fixup.getValue() == nullptr) {
             return false;
@@ -578,8 +577,8 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     if (!parser) {
         return tl::unexpected("Could not create LLVM object (= MCAsmParser )");
     }
-    auto target_parser
-        = std::unique_ptr<llvm::MCTargetAsmParser>(target.createMCAsmParser(*subtarget_info, *parser, *instruction_info));
+    auto target_parser = std::unique_ptr<llvm::MCTargetAsmParser>(
+        target.createMCAsmParser(*subtarget_info, *parser, *instruction_info));
     if (!target_parser) {
         return tl::unexpected("Could not create LLVM object (= MCTargetAsmParser )");
     }
@@ -626,12 +625,9 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     }
 
     auto& assembler = streamer->getAssembler();
-    auto symbol_offset = [&](const llvm::MCSymbol& symbol) -> uint64_t {
-        return assembler.getSymbolOffset(symbol);
-    };
-    auto fragment_offset = [&](const llvm::MCFragment& fragment) -> uint64_t {
-        return assembler.getFragmentOffset(fragment);
-    };
+    auto symbol_offset = [&](const llvm::MCSymbol& symbol) -> uint64_t { return assembler.getSymbolOffset(symbol); };
+    auto fragment_offset
+        = [&](const llvm::MCFragment& fragment) -> uint64_t { return assembler.getFragmentOffset(fragment); };
 
     // Resolves a fixup's value expression to a section-relative offset
     // (`A - B + constant`). Returns false on an undefined symbol reference.
@@ -671,7 +667,7 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
     // FixedSize for the LLVM 22 variable tail), so the byte index into
     // `region_contents` is `getOffset() - content_base`.
     auto process_region = [&](llvm::MutableArrayRef<char> region_contents, llvm::ArrayRef<llvm::MCFixup> region_fixups,
-        uint64_t frag_offset, uint64_t content_base) {
+                              uint64_t frag_offset, uint64_t content_base) {
         for (const llvm::MCFixup& fixup : region_fixups) {
             int64_t target_offset = 0;
             if (!target_section_offset(fixup, target_offset)) {
@@ -756,8 +752,8 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
                         if (fixup.isPCRel()) {
                             field -= static_cast<int64_t>(fixup_offset + width);
                         }
-                        const auto ufield = static_cast<uint64_t>(field)
-                            & (static_cast<uint64_t>(-1) >> (64U - 8U * width));
+                        const auto ufield
+                            = static_cast<uint64_t>(field) & (static_cast<uint64_t>(-1) >> (64U - 8U * width));
                         for (size_t i = 0; i < width; i++) {
                             const size_t shift = assembler_info->isLittleEndian() ? 8U * i : 8U * (width - 1U - i);
                             region_contents[fix_at + i] = static_cast<char>((ufield >> shift) & 0xffU);
