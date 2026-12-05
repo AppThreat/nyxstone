@@ -1,0 +1,41 @@
+.github/workflows/wheels.yml
+  s_4103536ba0bfe0::t_368145331265c2 167
+bindings/python/pyproject.toml
+  s_4103536ba0bfe0::t_368145331265c2 89
+  s_4103536ba0bfe0::t_e322b1cf05de07 66-67,70
+bindings/python/ci/install-llvm-linux.sh
+  s_4103536ba0bfe0::t_627064eb87f5d7 4-5
+bindings/python/README.md
+  s_4103536ba0bfe0::t_368145331265c2 43
+bindings/python/ci/install-llvm-windows.ps1
+  s_4103536ba0bfe0::t_6bd129f023e063 1
+bindings/python/ci/install-llvm-musllinux.sh
+  s_4103536ba0bfe0::t_f72bad2a5285ea 5-8
+bindings/python/ci/install-llvm-macos.sh
+  s_4103536ba0bfe0::t_f72bad2a5285ea 4-5
+tool/install-llvm.sh
+  s_4103536ba0bfe0::t_368145331265c2 30-31
+bindings/python/nyxstone/__init__.py
+  s_4103536ba0bfe0::t_368145331265c2 6
+bindings/python/ci/build-llvm.sh
+  s_4103536ba0bfe0::t_f72bad2a5285ea 7-8
+  s_4103536ba0bfe0::t_368145331265c2 17,19,33,35
+  s_4103536ba0bfe0::t_e322b1cf05de07 5
+  s_4103536ba0bfe0::t_627064eb87f5d7 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f091895c455330702b6b090c98fe4196474d6f9",
+  "prompts": {},
+  "sessions": {
+    "s_4103536ba0bfe0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5042ca09-950d-4459-9876-d8af3a8c84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
