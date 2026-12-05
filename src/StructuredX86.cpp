@@ -225,6 +225,37 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "flag:syscall");
     }
 
+    // The x87 arithmetic forms with one register operand (`fadd st, st(2)`) and the memory forms (`fadd dword ptr
+    // [eax]`) read and write ST(0), which LLVM's tables leave out.
+    if (starts_with_any(name, { "ADD_F", "SUB_F", "SUBR_F", "MUL_F", "DIV_F", "DIVR_F" })) {
+        const RegisterRef& top = ctx.regs.get(ctx.regs.find("ST0"));
+        add_register(out.regs_read, top, true);
+        if (!name.ends_with("rST0") && !name.ends_with("PrST0")) {
+            add_register(out.regs_written, top, true);
+        } else if (ctx.is_reg(0)) {
+            // `fadd st(i), st` and `faddp st(i), st` write ST(i) and read it too.
+            add_register(out.regs_read, ctx.regs.get(ctx.reg_id(0)), false);
+            add_register(out.regs_written, ctx.regs.get(ctx.reg_id(0)), false);
+        }
+        note_target_code(out, "x87_top");
+    }
+
+    // `enter size, level` pushes the frame pointer, points it at the new frame and reserves `size` bytes below it
+    // (Intel SDM, ENTER). Nesting levels above 0 also copy frame pointers, which the instruction does not bound here.
+    if (name == "ENTER") {
+        const RegisterRef& sp = ctx.regs.get(stack_pointer(ctx));
+        const RegisterRef& frame = ctx.regs.get(ctx.regs.find(pointer_size == 8 ? "RBP" : "EBP"));
+        add_register(out.regs_read, sp, true);
+        add_register(out.regs_read, frame, true);
+        add_register(out.regs_written, sp, true);
+        add_register(out.regs_written, frame, true);
+        out.memory.push_back(implicit_access(
+            ctx, AccessDirection::Write, stack_pointer(ctx), -static_cast<int64_t>(pointer_size), pointer_size));
+        out.memory_incomplete = ctx.imm(1) != 0;
+        note_target_code(out, "enter");
+        handled = true;
+    }
+
     // `fxch st(i)` exchanges ST(0) and ST(i); LLVM's tables give it neither as a definition.
     if (name == "XCH_F" && ctx.is_reg(0)) {
         const RegisterRef& top = ctx.regs.get(ctx.regs.find("ST0"));

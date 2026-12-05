@@ -223,6 +223,9 @@ namespace {
                 in_list = in_list || ctx.reg_id(list_start + index) == base;
             }
             access.writeback = in_list ? Writeback::None : Writeback::PostIndex;
+            if (!in_list) {
+                add_register(out.regs_written, ctx.regs.get(base), false);
+            }
         }
         out.memory.push_back(std::move(access));
         return true;
@@ -301,6 +304,18 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
     }
 
     decode_arm_memory(ctx, out, bare, thumb);
+
+    // `mov pc, lr` decodes to MOVPCLR, whose only operands are the predicate.
+    if (bare == "MOVPCLR") {
+        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("LR")), false);
+        add_register(out.regs_written, ctx.regs.get(ctx.regs.find("PC")), false);
+        note_target_code(out, "mov_pc_lr");
+    }
+    // ARM-state `blx #imm` links like `bl` (Arm ARM, BLX (immediate)), but LLVM's BLXi lists no LR definition.
+    if (name == "BLXi") {
+        add_register(out.regs_written, ctx.regs.get(ctx.regs.find("LR")), true);
+        note_target_code(out, "link_register");
+    }
 
     // `bx lr` in ARM state decodes to BX_RET, whose printer writes the `lr` that no operand carries.
     if (bare == "BX_RET") {
@@ -396,7 +411,10 @@ namespace {
         access.width_source = stem->width != 0 ? "opcode" : "";
         if (name.find("_PRE") != llvm::StringRef::npos) {
             access.writeback = Writeback::PreIndex;
-        } else if (name.find("_POST") != llvm::StringRef::npos) {
+        } else if (name.find("_POST") != llvm::StringRef::npos
+            || name_in(name, { "LDRHTi", "LDRHTr", "LDRSHTi", "LDRSHTr", "LDRSBTi", "LDRSBTr", "STRHTi", "STRHTr" })) {
+            // The unprivileged halfword and signed-byte forms are post-indexed only (Arm ARM, LDRHT), though their
+            // opcode names do not say so.
             access.writeback = Writeback::PostIndex;
         }
 

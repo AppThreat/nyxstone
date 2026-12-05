@@ -48,6 +48,9 @@ public:
 
     const llvm::MCRegisterInfo& info() const { return m_register_info; }
 
+    /// The members of a register tuple whose name joins theirs (`Q0_Q1`, `X0_X1`), none for any other register.
+    void tuple_members(unsigned id, llvm::SmallVectorImpl<unsigned>& members);
+
 private:
     bool is_tuple(unsigned id);
     unsigned family_root(unsigned id);

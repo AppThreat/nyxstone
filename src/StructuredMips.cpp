@@ -158,6 +158,23 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
     }
     ctx.state.delay_slot_pending = out.has_delay_slot;
 
+    // `pref hint, offset(base)` names an address that it never accesses architecturally and cannot fault on (MIPS32
+    // ISA manual, PREF). LLVM's tables mark it neither a load nor a store.
+    if (name.starts_with("PREF") && ctx.inst.getNumOperands() == 3 && ctx.is_reg(0) && ctx.is_imm(1) && ctx.is_imm(2)) {
+        MemoryAccess hint;
+        hint.direction = AccessDirection::None;
+        hint.base = ctx.regs.get(ctx.reg_id(0));
+        hint.displacement = ctx.imm(1);
+        hint.first_operand = 0;
+        hint.operand_count = 2;
+        hint.decomposed = true;
+        set_operand_role(out, 0, "base", 0);
+        set_operand_role(out, 1, "displacement", 0);
+        set_operand_role(out, 2, "hint", -1);
+        out.memory.push_back(std::move(hint));
+        return;
+    }
+
     if (!out.may_load && !out.may_store) {
         return;
     }

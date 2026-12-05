@@ -899,3 +899,70 @@ if __name__ == "__main__":
             else:
                 print("ok  ", name)
     raise SystemExit(1 if failures else 0)
+
+
+def test_register_tuples_stand_for_their_members():
+    # st1 {v0.16b, v1.16b}, [x0] stores both vectors (Arm ARM, ST1 multiple structures); LLVM names the pair Q0_Q1.
+    (st1,) = decode("aarch64-linux-gnu", "", 0x1000, "00a0004c")
+    assert regs(st1.regs_read) == {"q0", "q1", "x0"}
+
+
+def test_arm_mov_pc_lr_reads_lr_and_writes_pc():
+    # The ARM-state word 0xe1a0f00e is `mov pc, lr`, whose MCInst carries only the predicate.
+    (mov,) = decode("armv7-linux-gnueabihf", "", 0x1000, "0ef0a0e1")
+    assert mov.assembly == "mov pc, lr"
+    assert mov.kind == InstructionKind.Return
+    assert regs(mov.regs_read) == {"lr"}
+    assert regs(mov.regs_written) == {"pc"}
+
+
+def test_arm_blx_immediate_writes_the_link_register():
+    # BLX (immediate) writes the return address to LR (Arm ARM, BL, BLX (immediate)). Bytes: blx #256.
+    (blx,) = decode("armv7-linux-gnueabihf", "", 0x1000, "400000fa")
+    assert blx.kind == InstructionKind.Call
+    assert "lr" in regs(blx.regs_written)
+
+
+def test_thumb_ldm_writes_back_a_base_outside_the_list():
+    # Thumb-1 LDM writes the base back unless the base is in the list (Arm ARM, LDM, encoding T1).
+    (ldm,) = decode("thumbv7-linux-gnueabihf", "", 0x1000, "92ca")
+    assert ldm.assembly == "ldm r2!, {r1, r4, r7}"
+    assert regs(ldm.regs_written) == {"r1", "r4", "r7", "r2"}
+    (kept,) = decode("thumbv7-linux-gnueabihf", "", 0x1000, "16ca")
+    assert kept.assembly == "ldm r2, {r1, r2, r4}"
+    assert kept.memory[0].writeback.name == "None_"
+
+
+def test_arm_unprivileged_halfword_loads_are_post_indexed():
+    # LDRHT accesses the base and then adds the offset (Arm ARM, LDRHT, encoding A1). Bytes: ldrht r1, [r2], #4.
+    (ldrht,) = decode("armv7-linux-gnueabihf", "", 0x1000, "b410f2e0")
+    assert ldrht.memory[0].displacement == 0
+    assert ldrht.memory[0].writeback.name == "PostIndex"
+
+
+def test_x86_enter_and_x87_top_of_stack():
+    # ENTER pushes the frame pointer and moves both pointers (Intel SDM, ENTER); FADD ST(0), ST(i) reads and writes
+    # ST(0) (Intel SDM, FADD). Bytes: enter 16, 0 and fadd st, st(2).
+    (enter,) = decode("x86_64-linux-gnu", "", 0x1000, "c8100000")
+    assert {"rsp", "rbp"} <= regs(enter.regs_written)
+    assert enter.memory[0].displacement == -8
+    assert enter.memory[0].width_bytes == 8
+    (fadd,) = decode("x86_64-linux-gnu", "", 0x1000, "d8c2")
+    assert {"st", "st(2)"} <= regs(fadd.regs_read)
+    assert "st" in regs(fadd.regs_written)
+
+
+def test_mips_pref_names_an_address_it_does_not_access():
+    # pref hint, offset(base) (MIPS32 ISA manual, PREF). Bytes: pref 0, 16($4), little endian.
+    (pref,) = decode("mipsel-linux-gnu", "", 0x1000, "100080cc")
+    (access,) = pref.memory
+    assert access.direction.name == "None_"
+    assert access.base.asm_name == "$4"
+    assert access.displacement == 16
+
+
+def test_ppc_ra_zero_reads_no_register():
+    # In a D-form access RA = 0 means the value 0, not R0 (Power ISA, Book I, 1.10.3). Bytes: ld 3, 8(0).
+    (ld,) = decode("powerpc64le-linux-gnu", "", 0x1000, "080060e8")
+    assert regs(ld.regs_read) == set()
+    assert ld.memory[0].address == 8
