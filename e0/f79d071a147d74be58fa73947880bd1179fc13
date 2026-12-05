@@ -1,0 +1,21 @@
+bindings/rust/build.rs
+  s_4103536ba0bfe0::t_b428d7a943b41f 57-59,151
+include/nyxstone.h
+  s_4103536ba0bfe0::t_e47f6ba53553d2 113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e0f79d071a147d74be58fa73947880bd1179fc13",
+  "prompts": {},
+  "sessions": {
+    "s_4103536ba0bfe0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5042ca09-950d-4459-9876-d8af3a8c84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
