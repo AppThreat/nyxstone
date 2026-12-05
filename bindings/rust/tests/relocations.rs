@@ -8,7 +8,6 @@ const R_X86_64_PLT32: u32 = 4;
 const R_ARM_THM_CALL: u32 = 10;
 const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
 const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
-const R_RISCV_CALL: u32 = 18;
 const R_RISCV_CALL_PLT: u32 = 19;
 
 /// Gives an empty label map, for an assembly that refers only to external symbols.
@@ -156,18 +155,9 @@ fn riscv_call_to_an_extern_has_one_relocation_for_both_instructions() -> Result<
     let (instructions, relocations) =
         nyxstone.assemble_to_instructions_with_relocations("call ext", 0x1000, &no_labels(), &["ext"])?;
 
-    // One relocation covers the `auipc` and the `jalr` of the pseudo instruction. LLVM 15 gives `R_RISCV_CALL`,
-    // later versions give `R_RISCV_CALL_PLT`.
+    // One relocation covers the `auipc` and the `jalr` of the pseudo instruction.
     assert_eq!(instructions[0].bytes.len(), 8);
-    let kind = relocations
-        .first()
-        .map(|relocation| relocation.kind)
-        .unwrap_or_default();
-    assert!(
-        [R_RISCV_CALL, R_RISCV_CALL_PLT].contains(&kind),
-        "unexpected relocation type {kind}"
-    );
-    assert_eq!(relocations, vec![relocation(0x1000, kind, "ext", Some(0))]);
+    assert_eq!(relocations, vec![relocation(0x1000, R_RISCV_CALL_PLT, "ext", Some(0))]);
     Ok(())
 }
 
@@ -195,13 +185,13 @@ fn riscv_pcrel_pair_for_an_extern_is_an_error() -> Result<()> {
 }
 
 #[test]
-fn data_directives_carry_the_label_field_on_every_architecture() -> Result<()> {
+fn data_directives_carry_the_label_address_on_every_architecture() -> Result<()> {
     // LLVM 23 defers the data fixups against a defined symbol of the same
-    // section and leaves their field zeroed, where earlier releases baked the
-    // section-relative value into the field. Nyxstone reports only the
-    // relocations for external symbols, so the field has to hold the value on
-    // every version. The cases assemble data directives that refer to a label
-    // next to an instruction that refers to the same label.
+    // section and leaves their field zeroed. Nyxstone reports only the
+    // relocations for external symbols, so it writes the field itself: an
+    // absolute reference holds the label's address at run time, as a linker
+    // would write it. Each case refers to a label from the label map in an
+    // instruction and in a data directive.
     struct Case {
         triple: &'static str,
         assembly: &'static str,
@@ -211,43 +201,34 @@ fn data_directives_carry_the_label_field_on_every_architecture() -> Result<()> {
     }
 
     let cases = vec![
-        // i686: `mov eax, .lbl` + `.long .lbl`: the imm32 and the data word
-        // hold the section-relative offset 0x100.
+        // i686: `mov eax, .lbl` (a moffs32 load) and `.long .lbl` both hold
+        // 0x1100.
         Case {
             triple: "i686-linux-gnu",
             assembly: "mov eax, .lbl\n.long .lbl",
             address: 0x1000,
             label: 0x1100,
-            expected: vec![0xa1, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00],
+            expected: vec![0xa1, 0x00, 0x11, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00],
         },
         // armv7m: a 2-byte move, then a data word, at a start address that is
         // 2- but not 4-byte aligned (the assembler prepends and strips an
-        // alignment breakpoint). The word holds the offset against the
-        // effective base, which sits 2 bytes below the start address:
-        // 0x1102 - 0x1000 = 0x102.
+        // alignment breakpoint). The word still holds the label's address.
         Case {
             triple: "armv7m-none-eabi",
             assembly: "movs r0, #0\n.word .lbl",
             address: 0x1002,
             label: 0x1102,
-            expected: vec![0x00, 0x20, 0x02, 0x01, 0x00, 0x00],
+            expected: vec![0x00, 0x20, 0x02, 0x11, 0x00, 0x00],
         },
-        // armv8a (AArch64): an instruction and an 8-byte data word. LLVM 20
-        // stores the value in the RELA addend of the relocation it keeps for
-        // the field and leaves the field empty, which nyxstone drops because
-        // it is not for an external symbol. LLVM 23 leaves the field empty
-        // too, and nyxstone fills it with the resolved section-relative
-        // offset 0x100 there.
+        // AArch64: an instruction and an 8-byte data word. LLVM 20 left this
+        // field empty, because the value lived only in the RELA addend of a
+        // relocation that Nyxstone does not report.
         Case {
             triple: "aarch64-linux-gnueabihf",
             assembly: "nop\n.xword .lbl",
             address: 0x1000,
             label: 0x1100,
-            expected: if env!("NYXSTONE_LLVM_MAJOR").parse::<u32>().unwrap_or(0) >= 23 {
-                vec![0x1f, 0x20, 0x03, 0xd5, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-            } else {
-                vec![0x1f, 0x20, 0x03, 0xd5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-            },
+            expected: vec![0x1f, 0x20, 0x03, 0xd5, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         },
     ];
 

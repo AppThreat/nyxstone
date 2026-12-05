@@ -631,26 +631,33 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
 
     // Resolves a fixup's value expression to a section-relative offset
     // (`A - B + constant`). Returns false on an undefined symbol reference.
-    auto target_section_offset = [&](const llvm::MCFixup& fixup, int64_t& out) -> bool {
+    // `in_section` tells whether the value still names a place in `.text`
+    // (an `A` in the section without a `B` in it), so that an absolute field
+    // holding it needs the runtime base added.
+    auto target_section_offset = [&](const llvm::MCFixup& fixup, int64_t& out, bool& in_section) -> bool {
         const llvm::MCExpr* expr = fixup.getValue();
         llvm::MCValue value;
         if (expr == nullptr || !expr->evaluateAsRelocatable(value, &assembler)) {
             return false;
         }
         int64_t result = value.getConstant();
+        int sections = 0;
         if (const auto* sym_a = value.getAddSym()) {
             if (!sym_a->isDefined()) {
                 return false;
             }
             result += static_cast<int64_t>(symbol_offset(*sym_a));
+            sections += sym_a->isInSection() ? 1 : 0;
         }
         if (const auto* sym_b = value.getSubSym()) {
             if (!sym_b->isDefined()) {
                 return false;
             }
             result -= static_cast<int64_t>(symbol_offset(*sym_b));
+            sections -= sym_b->isInSection() ? 1 : 0;
         }
         out = result;
+        in_section = sections == 1;
         return true;
     };
 
@@ -670,7 +677,8 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
                               uint64_t frag_offset, uint64_t content_base) {
         for (const llvm::MCFixup& fixup : region_fixups) {
             int64_t target_offset = 0;
-            if (!target_section_offset(fixup, target_offset)) {
+            bool in_section = false;
+            if (!target_section_offset(fixup, target_offset, in_section)) {
                 if (!refers_to_extern(fixup, assembler, externs)) {
                     context.reportError(fixup.getLoc(), "Label undefined (reported by Nyxstone)");
                 }
@@ -720,6 +728,43 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
                     region_contents[fix_at + 3] = static_cast<char>((insn >> 24U) & 0xffU);
                 }
             }
+            // In ARM state LLVM keeps `bl` and conditional `bl` to a defined
+            // label as an R_ARM_CALL or R_ARM_JUMP24 relocation, because the
+            // linker may have to turn the call into `blx` for a Thumb target,
+            // and leaves only the REL addend (-8) in the field. Nyxstone has no
+            // linker after it and the label is ARM code of the same section, so
+            // it writes the branch offset itself. `b` and `beq` arrive here
+            // already resolved, and rewriting them gives the same bytes.
+            if (triple.isARM() && !is_thumb && !refers_to_extern(fixup, assembler, externs)) {
+                const unsigned kind = fixup.getKind();
+                if (kind == llvm::ARM::fixup_arm_uncondbl || kind == llvm::ARM::fixup_arm_condbl
+                    || kind == llvm::ARM::fixup_arm_uncondbranch || kind == llvm::ARM::fixup_arm_condbranch) {
+                    const int64_t delta = target_offset - static_cast<int64_t>(fixup_offset + 8);
+                    if (delta % 4 != 0) {
+                        context.reportError(fixup.getLoc(), "misaligned branch target (reported by Nyxstone)");
+                    } else if (delta < -(int64_t { 1 } << 25) || delta >= (int64_t { 1 } << 25)) {
+                        context.reportError(fixup.getLoc(), "branch target out of range (reported by Nyxstone)");
+                    } else {
+                        const uint64_t fix_at = fixup.getOffset() - content_base;
+                        if (fix_at + 4 <= region_contents.size()) {
+                            const bool little = assembler_info->isLittleEndian();
+                            auto byte_at = [&](size_t i) {
+                                const size_t index = little ? i : 3U - i;
+                                return static_cast<uint8_t>(region_contents[fix_at + index]);
+                            };
+                            uint32_t insn = 0;
+                            for (size_t i = 0; i < 4; i++) {
+                                insn |= static_cast<uint32_t>(byte_at(i)) << (8U * i);
+                            }
+                            insn = (insn & 0xff000000U) | ((static_cast<uint32_t>(delta) >> 2U) & 0x00ffffffU);
+                            for (size_t i = 0; i < 4; i++) {
+                                const size_t index = little ? i : 3U - i;
+                                region_contents[fix_at + index] = static_cast<char>((insn >> (8U * i)) & 0xffU);
+                            }
+                        }
+                    }
+                }
+            }
             // LLVM 23 defers the fixups that resolve to a relocation against a
             // defined symbol of the same section: a PC-relative branch arrives
             // as a generic FK_Data fixup with the PCRel flag set, and an
@@ -745,12 +790,16 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
                     const uint64_t fix_at = fixup.getOffset() - content_base;
                     if (fix_at + width <= region_contents.size()) {
                         // A PC-relative field counts from the end of the field
-                        // (ELF PCn semantics); an absolute field holds the
-                        // section-relative target. Both are relative to the
-                        // section, like the value resolved above.
+                        // (ELF PCn semantics), so the runtime base cancels out.
+                        // An absolute field that names a label holds the
+                        // label's runtime address, as the code would see it
+                        // once loaded at `address`; a difference of two labels
+                        // or a plain constant stays as it is.
                         int64_t field = static_cast<int64_t>(target_offset);
                         if (fixup.isPCRel()) {
                             field -= static_cast<int64_t>(fixup_offset + width);
+                        } else if (in_section) {
+                            field += static_cast<int64_t>(effective_base);
                         }
                         const auto ufield
                             = static_cast<uint64_t>(field) & (static_cast<uint64_t>(-1) >> (64U - 8U * width));
