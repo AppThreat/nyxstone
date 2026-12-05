@@ -11,14 +11,21 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       working-dir: ./bindings/python
-      NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-15/"
+      NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-23/"
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Packages
       run: |
+        sudo install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o llvm-snapshot.gpg.key
+        # The fingerprint of the apt.llvm.org signing key, as published on https://apt.llvm.org.
+        gpg --show-keys --with-colons llvm-snapshot.gpg.key | grep -q '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:$'
+        sudo gpg --dearmor -o /etc/apt/keyrings/apt.llvm.org.gpg llvm-snapshot.gpg.key
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+          | sudo tee /etc/apt/sources.list.d/llvm-23.list
         sudo apt-get update
-        sudo apt-get install zlib1g-dev libzstd-dev llvm-15 llvm-15-dev
+        sudo apt-get install -y zlib1g-dev libzstd-dev llvm-23-dev
     - name: Build
       run: pip install .
       working-directory: ${{ env.working-dir }}

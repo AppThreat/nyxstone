@@ -578,7 +578,10 @@ def test_ppc_indexed_and_zero_base_forms():
     assert shape(access(ldx)) == ("Read", "r5", "r3", 1, 0, 8, "None_")
     # cpp__cwe362_concurrency.so at 0x845fc: stdcx. 4, 0, 3 (RA = 0 means no base register)
     (stdcx,) = decode(triple, "", 0x845FC, "ad19807c")
-    assert shape(access(stdcx)) == ("Write", None, "r3", 1, 0, 8, "None_")
+    # The access follows LLVM's descriptor flags: the store conditional is
+    # modelled as a load and a store (read-modify-write), the way AArch64's
+    # `stxr` is modelled.
+    assert shape(access(stdcx)) == ("ReadWrite", None, "r3", 1, 0, 8, "None_")
 
 
 def test_ppc_control_flow():

@@ -54,7 +54,9 @@ fn main() {
     // === The following code is adapted from llvm-sys, see below for licensing ===
     let llvm_config_path = match search_llvm_config() {
         Ok(config) => config,
-        Err(e) => panic!("{e} Please either install LLVM version >= 15 into your PATH or supply the location via $NYXSTONE_LLVM_PREFIX"),
+        Err(e) => {
+            panic!("{e} Please either install LLVM 23 into your PATH or supply the location via $NYXSTONE_LLVM_PREFIX")
+        }
     };
 
     // Tell cargo about the library directory of llvm.
@@ -146,11 +148,7 @@ fn search_llvm_config() -> Result<PathBuf> {
 
         let version = version.parse::<u32>().context("Parsing LLVM version")?;
 
-        ensure!(
-            (15..=20).contains(&version),
-            "LLVM major version is {}, must be 15-20.",
-            version
-        );
+        ensure!(version == 23, "LLVM major version is {}, must be 23.", version);
 
         return Ok(llvm_config);
     }
@@ -213,7 +211,7 @@ fn target_os_is(name: &str) -> bool {
 fn llvm_config_binary_names() -> impl Iterator<Item = String> {
     // Newest-first so $PATH can carry multiple llvm-config-N binaries without
     // the older one masking the newest the user actually has installed.
-    let base_names = (15..=20)
+    let base_names = (23..=23)
         .rev()
         .flat_map(|version| {
             [

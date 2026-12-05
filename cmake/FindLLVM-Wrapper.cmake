@@ -23,16 +23,12 @@ if(LLVM-Wrapper_FIND_REQUIRED)
     list(APPEND FIND_ARGS "REQUIRED")
 endif()
 
-# Whitelist of supported major versions, ordered newest-first. Any minor/patch
-# within these majors is accepted (LLVMConfigVersion.cmake requires exact
-# major.minor matching, but we resolve the install before invoking
-# find_package, so a new 20.2 or 19.3 works without a repo change).
-#
-# LLVM 21 and 22 are not yet supported: their reworked
-# applyFixup/fixupNeedsRelaxationAdvanced APIs are MCFragment-centric and
-# need deeper integration than our detached dummy fragment provides (ARM
-# Thumb fixups crash inside libLLVM).
-set(ALLOWED_LLVM_MAJORS 20 19 18 17 16 15)
+# Nyxstone is written against the LLVM 23 MC interfaces (the reworked
+# applyFixup, the unified MCFragment, the reference-taking MCContext). Any
+# minor/patch within the major is accepted (LLVMConfigVersion.cmake requires
+# exact major.minor matching, but we resolve the install before invoking
+# find_package, so a new 23.2 works without a repo change).
+set(ALLOWED_LLVM_MAJORS 23)
 
 # When NYXSTONE_LLVM_PREFIX is set in CMakeLists.txt it pins CMAKE_PREFIX_PATH
 # and disables system search paths, so find_package will resolve to the
@@ -104,17 +100,8 @@ target_include_directories(LLVM-Wrapper SYSTEM INTERFACE ${LLVM_INCLUDE_DIRS})
 target_link_libraries(LLVM-Wrapper INTERFACE ${LLVM-Wrapper_LIBS})
 target_compile_definitions(LLVM-Wrapper INTERFACE ${LLVM_DEFINITIONS})
 
-# Set the appropriate minimum C++ standard
-if(LLVM_VERSION VERSION_GREATER_EQUAL "16.0.0")
-    # https://releases.llvm.org/16.0.0/docs/CodingStandards.html#c-standard-versions
-    target_compile_features(LLVM-Wrapper INTERFACE cxx_std_17)
-elseif(LLVM_VERSION VERSION_GREATER_EQUAL "10.0.0")
-    # https://releases.llvm.org/10.0.0/docs/CodingStandards.html#c-standard-versions
-    target_compile_features(LLVM-Wrapper INTERFACE cxx_std_14)
-else()
-    # https://releases.llvm.org/9.0.0/docs/CodingStandards.html#c-standard-versions
-    target_compile_features(LLVM-Wrapper INTERFACE cxx_std_11)
-endif()
+# LLVM 23 is written in C++17.
+target_compile_features(LLVM-Wrapper INTERFACE cxx_std_17)
 
 if(WIN32)
     target_compile_definitions(LLVM-Wrapper INTERFACE NOMINMAX)

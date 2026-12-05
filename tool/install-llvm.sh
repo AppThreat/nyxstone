@@ -27,8 +27,8 @@ echo "This script expects 'curl', 'cmake', 'ninja', 'clang' and 'tar' to be inst
 installdir="$(realpath $installdir)"
 
 if [[ $confirm = 1 ]]; then
-  read -p "Please supply the full llvm version that should be installed for nyxstone [15.0.7]: " version
-  version=${version:-"15.0.7"}
+  read -p "Please supply the full llvm version that should be installed for nyxstone [23.1.7]: " version
+  version=${version:-"23.1.7"}
 else
   version="15.0.7"
 fi

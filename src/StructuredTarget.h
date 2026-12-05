@@ -16,11 +16,7 @@
 #include <llvm/MC/MCInstrInfo.h>
 #include <llvm/MC/MCRegisterInfo.h>
 #include <llvm/MC/MCSubtargetInfo.h>
-#if LLVM_VERSION_MAJOR >= 16
 #include <llvm/TargetParser/Triple.h>
-#else
-#include <llvm/ADT/Triple.h>
-#endif
 #pragma GCC diagnostic pop
 
 #include <initializer_list>
@@ -33,24 +29,6 @@ class MCInstrAnalysis;
 } // namespace llvm
 
 namespace nyxstone::structured {
-
-// Helpers for what changed between the LLVM releases this library builds against (15 to 20). LLVM 15 has no
-// StringRef::starts_with and ends_with (only startswith and endswith, which later releases deprecate), and its
-// MCInstrDesc::operands() is an iterator range without size() and operator[].
-inline bool starts_with(llvm::StringRef text, llvm::StringRef prefix)
-{
-    return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
-}
-
-inline bool ends_with(llvm::StringRef text, llvm::StringRef suffix)
-{
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
-}
-
-inline const llvm::MCOperandInfo& operand_info_at(const llvm::MCInstrDesc& desc, unsigned index)
-{
-    return desc.operands().begin()[index];
-}
 
 /// Builds `RegisterRef`s and caches them, so the family search and the printer run once per register.
 class RegisterTable {
@@ -111,20 +89,11 @@ struct Context {
     /// The operand description for operand `index`, null if the operand is variadic or out of range.
     const llvm::MCOperandInfo* operand_info(unsigned index) const
     {
-        return index < desc.getNumOperands() ? &operand_info_at(desc, index) : nullptr;
+        return index < desc.getNumOperands() ? &desc.operands()[index] : nullptr;
     }
     bool is_reg(unsigned index) const { return index < inst.getNumOperands() && inst.getOperand(index).isReg(); }
     bool is_imm(unsigned index) const { return index < inst.getNumOperands() && inst.getOperand(index).isImm(); }
-    unsigned reg_id(unsigned index) const
-    {
-        // `getReg()` gives an `unsigned` before LLVM 19 and an `MCRegister` after, so the value goes through a
-        // variable.
-        if (!is_reg(index)) {
-            return 0;
-        }
-        const unsigned reg = inst.getOperand(index).getReg();
-        return reg;
-    }
+    unsigned reg_id(unsigned index) const { return is_reg(index) ? inst.getOperand(index).getReg().id() : 0; }
     int64_t imm(unsigned index) const { return is_imm(index) ? inst.getOperand(index).getImm() : 0; }
     /// Whether the operand's description gives it the memory operand type.
     bool is_memory_operand(unsigned index) const;

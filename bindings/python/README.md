@@ -8,7 +8,7 @@ The fork adds to upstream nyxstone:
 - `disassemble_to_structured`, which returns for each instruction what LLVM's machine-code layer knows about it: the
   opcode, control-flow flags, typed operands, the registers read and written (implicit ones included), branch targets
   and memory accesses split into base, index, scale, displacement and width. See [Structured disassembly](#structured-disassembly).
-- Wheels for Linux (glibc and musl), macOS and Windows that carry a statically linked LLVM 20, so installing the package
+- Wheels for Linux (glibc and musl), macOS and Windows that carry a statically linked LLVM 23, so installing the package
   needs no LLVM and no compiler.
 - A binding written with nanobind. One wheel per platform covers CPython 3.12 and later (stable ABI); CPython 3.10 and
   3.11 have their own wheels.
@@ -39,14 +39,14 @@ The package and the LLVM version it is linked with are available at run time:
 ```python
 import nyxstone
 
-nyxstone.__version__   # '0.2.0'
-nyxstone.llvm_version  # '20.1.8'
+nyxstone.__version__   # '0.3.0'
+nyxstone.llvm_version  # '23.1.7'
 ```
 
 ### Building from source
 
 Wheels are the only distribution: no source distribution is published. To build one yourself you need a C++17 compiler,
-nanobind, and LLVM with a major version in **15-20** that has its static libraries. `setup.py` finds LLVM by running
+nanobind, and LLVM 23 with its static libraries. `setup.py` finds LLVM by running
 `$NYXSTONE_LLVM_PREFIX/bin/llvm-config`, or `llvm-config` on `$PATH`. Where there is no `llvm-config` (the libraries
 that `ci/build-llvm.sh` builds), set `NYXSTONE_LLVM_PREFIX` to a directory with `include/` and `lib/`. The official LLVM
 20 release archives cannot be linked: the Linux and macOS ones hold LTO bitcode, and the Windows one mixes two C
@@ -55,7 +55,7 @@ runtimes. `ci/build-llvm.sh` builds the libraries from the LLVM sources instead.
 The extension sources are symlinks into the top of the repository, so build from the repository root:
 
 ```sh
-NYXSTONE_LLVM_PREFIX=/opt/homebrew/opt/llvm@20 pip install ./bindings/python
+NYXSTONE_LLVM_PREFIX=/opt/homebrew/opt/llvm@23 pip install ./bindings/python
 ```
 
 On Arch Linux (and other distros that mark the system Python as externally managed), do this inside a virtualenv.

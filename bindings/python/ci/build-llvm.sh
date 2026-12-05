@@ -1,14 +1,12 @@
 #!/bin/sh
-# Builds the static LLVM 20 libraries that the Linux (glibc), macOS and Windows wheels link, from the official source
+# Builds the static LLVM 23 libraries that the Linux (glibc), macOS and Windows wheels link, from the official source
 # archive.
 #
-# Why not the official binary archives: the LLVM 20 release archives for Linux and macOS (LLVM-20.1.8-Linux-*.tar.xz,
-# LLVM-20.1.8-macOS-*.tar.xz) are built with ThinLTO, so every object in their libLLVM*.a files is LLVM bitcode.
-# Only a linker with an LLVM 20 LTO plugin can use them, which the manylinux images and Xcode do not have. The
-# Windows archive (clang+llvm-20.1.8-x86_64-pc-windows-msvc.tar.xz) holds ordinary objects, but they come from two
-# builds: most libraries use the static C runtime (/MT) and those of AMDGPU, AVR, Hexagon, Lanai, LoongArch, Mips,
-# MSP430, PowerPC and others use the DLL runtime (/MD), and the linker rejects a mix (LNK2038). Alpine's llvm20-static
-# package holds ordinary objects and is used as it is.
+# Why not the official binary archives: LLVM 23 publishes no macOS archive. Building from source leaves out zlib, zstd,
+# libxml2 and terminfo, which the wheels would otherwise need on the target system. The Windows archive mixes libraries
+# built against the static C runtime (/MT) with those of AMDGPU, AVR, Hexagon, Lanai, LoongArch, Mips, MSP430,
+# PowerPC and others built against the DLL runtime (/MD), and the linker rejects the mix (LNK2038). The musllinux
+# image's llvm23-static package holds ordinary objects and is used as it is.
 #
 # On Windows the script runs in Git Bash with the MSVC environment set (ci/install-llvm-windows.ps1), and builds
 # against the DLL runtime that CPython uses.
@@ -16,9 +14,9 @@
 # What it builds: only the libraries the binding needs (the MC layer, and the Desc, Info, AsmParser, Disassembler and
 # CodeGen libraries of every target; nyxstone registers every target's assembly printer, which lives in CodeGen),
 # without zlib, zstd, libxml2 and terminfo, so the module depends only on the C and C++ runtimes and, on Linux, on libm,
-# libpthread, libdl and librt, which are part of glibc. The sources are the official llvm-project-20.1.8.src.tar.xz,
+# libpthread, libdl and librt, which are part of glibc. The sources are the official llvm-project-23.1.7.src.tar.xz,
 # whose SHA-256 is pinned below. It equals the digest GitHub publishes for the release asset, and the archive's GPG
-# signature (llvm-project-20.1.8.src.tar.xz.sig, made by Tom Stellard, key 474E22316ABF4785A88C6E8EA2C794A986419D8A
+# signature (llvm-project-23.1.7.src.tar.xz.sig, made by Douglas Yung, key FFB3368980F3E6BB5737145A316C56D064CACBA5
 # from https://releases.llvm.org/release-keys.asc) was checked against it.
 #
 # Environment:
@@ -32,9 +30,9 @@
 #   MACOSX_DEPLOYMENT_TARGET, NYXSTONE_OSX_ARCH   macOS only: minimum macOS version and the architecture to build
 set -eu
 
-VERSION=20.1.8
+VERSION=23.1.7
 SRC_NAME="llvm-project-${VERSION}.src"
-SRC_SHA256=6898f963c8e938981e6c4a302e83ec5beb4630147c7311183cf61069af16333d
+SRC_SHA256=dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
 SRC_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-${VERSION}/${SRC_NAME}.tar.xz"
 
 PREFIX="${NYXSTONE_LLVM_PREFIX:?set NYXSTONE_LLVM_PREFIX}"
@@ -92,8 +90,25 @@ BUILD="${WORK}/build"
 rm -rf "${SRC}" "${BUILD}"
 mkdir -p "${SRC}"
 # Only the three directories that the build of the libraries needs.
+# LLVM 23's llvm/CMakeLists.txt requires the libc sources beside cmake/
+# (FindLibcCommonUtils defines a target from them even with no runtime
+# projects enabled) and adds the utils/mlgo-utils subdirectory. The archive
+# ships the extract_ir.py and make_corpus.py entries of mlgo-utils as
+# symlinks into mlgo/corpus, which the tar of Git Bash cannot create on
+# Windows; the extraction runs past those two entries, the script copies
+# their targets into place when they are missing, and the essential
+# directories are checked afterwards so real extraction failures still
+# stop the build.
 tar -xJf "${SRC_TARBALL}" -C "${SRC}" --strip-components=1 \
-    "${SRC_NAME}/llvm" "${SRC_NAME}/cmake" "${SRC_NAME}/third-party"
+    "${SRC_NAME}/llvm" "${SRC_NAME}/cmake" "${SRC_NAME}/third-party" "${SRC_NAME}/libc" \
+|| true
+for name in extract_ir.py make_corpus.py; do
+    if [ ! -e "${SRC}/llvm/utils/mlgo-utils/$name" ] \
+        && [ -e "${SRC}/llvm/utils/mlgo/corpus/$name" ]; then
+        cp "${SRC}/llvm/utils/mlgo/corpus/$name" "${SRC}/llvm/utils/mlgo-utils/$name"
+    fi
+done
+[ -d "${SRC}/llvm" ] && [ -d "${SRC}/cmake" ] && [ -d "${SRC}/libc" ]
 
 PLATFORM_ARGS=""
 LIB_PATTERN='libLLVM*.a'

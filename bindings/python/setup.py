@@ -20,7 +20,7 @@ LLVM_LIB_DIR_NAME = "NYXSTONE_LLVM_LIB_DIR"
 # Default: every LLVM*.lib / libLLVM*.a in the library directory except the C API import library.
 LLVM_LIBS_NAME = "NYXSTONE_LLVM_LIBS"
 # Space or semicolon separated extra system libraries for the fallback mode.
-# Default on Windows: the system libraries LLVM 20 needs. On Linux: pthread, dl, m and rt. On macOS: none.
+# Default on Windows: the system libraries LLVM 23 needs. On Linux: pthread, dl, m and rt. On macOS: none.
 LLVM_SYSTEM_LIBS_NAME = "NYXSTONE_LLVM_SYSTEM_LIBS"
 
 # Set to 1 to link libzstd (and libz) from their static archives where one is found next to the
@@ -82,9 +82,9 @@ class ValidLLVMConfig:
 
         major_version = int(version.split(".")[0])
 
-        if major_version < 15 or major_version > 20:
+        if major_version != 23:
             print(
-                f"LLVM Major version must be in the range 15-20, found {major_version}! Set the environment variable ${LLVM_PREFIX_NAME} to tell nyxstone about the install location of LLVM."
+                f"LLVM Major version must be 23, found {major_version}! Set the environment variable ${LLVM_PREFIX_NAME} to tell nyxstone about the install location of LLVM."
             )
             exit(1)
 

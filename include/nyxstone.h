@@ -9,7 +9,6 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <llvm/BinaryFormat/ELF.h>
-#include <llvm/MC/MCAsmBackend.h>
 #include <llvm/MC/MCAsmInfo.h>
 #include <llvm/MC/MCContext.h>
 #include <llvm/MC/MCDisassembler/MCDisassembler.h>
@@ -103,16 +102,18 @@ public:
     /// @param cpu The cpu string used to construct the @p subtarget_info (as it points to the data inside).
     /// @param features The cpu features used to construct the @p subtarget_info (as it points to the data inside).
     /// @param target Target for the given triple.
-    /// @param target_options Empty target options (reused from creating assembler_info).
+    /// @param target_options Empty target options. Held on the instance because
+    ///        the assembler info and the assembler contexts keep a reference to
+    ///        it for their whole life.
     /// @param register_info Register info for the given triple.
     /// @param assembler_info Assembler info for given triple.
     /// @param instruction_info Instruction information for the given triple.
     /// @param subtarget_info Information about the subtarget, created with @p cpu and @p features.
     /// @param instruction_printer Instruction printer for the given architecture.
-    Nyxstone(llvm::Triple&& triple, const llvm::Target& target, llvm::MCTargetOptions&& target_options,
+    Nyxstone(llvm::Triple&& triple, const llvm::Target& target, std::unique_ptr<llvm::MCTargetOptions>&& target_options,
         std::unique_ptr<llvm::MCRegisterInfo>&& register_info, std::unique_ptr<llvm::MCAsmInfo>&& assembler_info,
         std::unique_ptr<llvm::MCInstrInfo>&& instruction_info, std::unique_ptr<llvm::MCSubtargetInfo>&& subtarget_info,
-        std::unique_ptr<llvm::MCInstPrinter>&& instruction_printer, std::unique_ptr<llvm::MCAsmBackend>&& asm_backend,
+        std::unique_ptr<llvm::MCInstPrinter>&& instruction_printer,
         std::unique_ptr<llvm::MCContext>&& disasm_context) noexcept
         : triple(std::move(triple))
         , target(target)
@@ -122,7 +123,6 @@ public:
         , instruction_info(std::move(instruction_info))
         , subtarget_info(std::move(subtarget_info))
         , instruction_printer(std::move(instruction_printer))
-        , asm_backend(std::move(asm_backend))
         , disasm_context(std::move(disasm_context))
     {
     }
@@ -228,16 +228,16 @@ private:
     // Target is a static object, thus it is safe to take its const reference.
     const llvm::Target& target;
 
-    llvm::MCTargetOptions target_options;
+    // On the heap because the assembler info references it for its whole life;
+    // a by-value member would move when the instance is constructed and leave
+    // the assembler info reading the moved-from builder local.
+    std::unique_ptr<llvm::MCTargetOptions> target_options;
 
     std::unique_ptr<llvm::MCRegisterInfo> register_info;
     std::unique_ptr<llvm::MCAsmInfo> assembler_info;
     std::unique_ptr<llvm::MCInstrInfo> instruction_info;
     std::unique_ptr<llvm::MCSubtargetInfo> subtarget_info;
     std::unique_ptr<llvm::MCInstPrinter> instruction_printer;
-    // MCAsmBackend has no MCContext dependency, so it is cached on the
-    // Nyxstone instance and reused across `assemble()` calls.
-    std::unique_ptr<llvm::MCAsmBackend> asm_backend;
     // The disassembler doesn't define symbols/sections, so its MCContext can be
     // cached. Declared after the *_info members because MCContext borrows
     // references to them. The MCDisassembler itself is NOT cached: it carries

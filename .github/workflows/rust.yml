@@ -15,18 +15,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux-llvm-15:
+  linux-llvm-23:
     runs-on: ubuntu-24.04
     env:
       working-dir: ./bindings/rust
-      NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-15/"
+      NYXSTONE_LLVM_PREFIX: "/usr/lib/llvm-23/"
       NYXSTONE_LINK_FFI: "1"
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Packages
       run: |
+        sudo install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o llvm-snapshot.gpg.key
+        # The fingerprint of the apt.llvm.org signing key, as published on https://apt.llvm.org.
+        gpg --show-keys --with-colons llvm-snapshot.gpg.key | grep -q '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:$'
+        sudo gpg --dearmor -o /etc/apt/keyrings/apt.llvm.org.gpg llvm-snapshot.gpg.key
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+          | sudo tee /etc/apt/sources.list.d/llvm-23.list
         sudo apt-get update
-        sudo apt-get install llvm-15 llvm-15-dev zlib1g-dev libzstd-dev
+        sudo apt-get install -y zlib1g-dev libzstd-dev llvm-23-dev
     - name: Code quality
       run: |
         cargo fmt --all -- --check
@@ -41,24 +48,19 @@ jobs:
 
   # Hosted macOS arm64 runners are scarce, and a push used to start one job per LLVM version,
   # more than the pool serves, so most jobs failed after about 25 minutes with "not acquired by
-  # Runner of type hosted". One job per workflow builds and tests the four versions in sequence,
-  # so CI holds a single arm64 runner per ref. The run-level concurrency above keeps one run per
-  # ref, which is all the queueing this job needs: a job-level lane shared by the two workflows
-  # starved both of its members on a live run, while jobs without one acquired runners in the
-  # same minutes.
+  # Runner of type hosted". One job per workflow holds a single arm64 runner per ref. The
+  # run-level concurrency above keeps one run per ref, which is all the queueing this job
+  # needs: a job-level lane shared by the two workflows starved both of its members on a live
+  # run, while jobs without one acquired runners in the same minutes.
   macos:
     runs-on: macos-15
     env:
       working-dir: ./bindings/rust
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: Build and test with every supported LLVM
+    - name: Build and test
       working-directory: ${{ env.working-dir }}
       run: |
-        for version in 15 16 17 18; do
-          echo "::group::LLVM $version"
-          brew install "llvm@$version"
-          NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@$version)" NYXSTONE_LINK_FFI=1 cargo build
-          NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@$version)" NYXSTONE_LINK_FFI=1 cargo test
-          echo "::endgroup::"
-        done
+        brew install "llvm@23"
+        NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@23)" NYXSTONE_LINK_FFI=1 cargo build
+        NYXSTONE_LLVM_PREFIX="$(brew --prefix llvm@23)" NYXSTONE_LINK_FFI=1 cargo test

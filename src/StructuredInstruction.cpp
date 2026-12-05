@@ -18,18 +18,8 @@ namespace {
 
     std::vector<unsigned> implicit_registers(const llvm::MCInstrDesc& desc, bool uses)
     {
-        std::vector<unsigned> result;
-#if LLVM_VERSION_MAJOR >= 16
-        for (const llvm::MCPhysReg reg : uses ? desc.implicit_uses() : desc.implicit_defs()) {
-            result.push_back(reg);
-        }
-#else
-        const llvm::MCPhysReg* list = uses ? desc.getImplicitUses() : desc.getImplicitDefs();
-        for (; list != nullptr && *list != 0; ++list) {
-            result.push_back(*list);
-        }
-#endif
-        return result;
+        const llvm::ArrayRef<llvm::MCPhysReg> registers = uses ? desc.implicit_uses() : desc.implicit_defs();
+        return { registers.begin(), registers.end() };
     }
 
     void add_unique(std::vector<RegisterAccess>& list, const RegisterRef& reg, bool implicit, bool clears_upper)
@@ -67,7 +57,7 @@ bool RegisterTable::is_tuple(unsigned id)
     static const char* const PREFIXES[] = { "G8p", "Gp", "VSRp", "ACC", "UACC", "WACC", "DMR" };
     for (const char* prefix : PREFIXES) {
         const size_t length = std::char_traits<char>::length(prefix);
-        if (starts_with(name, prefix) && name.size() > length
+        if (name.starts_with(prefix) && name.size() > length
             && std::isdigit(static_cast<unsigned char>(name[length])) != 0) {
             return true;
         }
@@ -137,8 +127,8 @@ unsigned RegisterTable::family_root(unsigned id)
             // PowerPC has two 64-bit registers over each 32-bit one: `X3`, and `S3` of the SPE register file, which
             // 64-bit PowerPC code does not use. The `X` register wins a tie.
             const bool prefer_x = m_triple.isPPC() && width == best_width && best != current
-                && starts_with(llvm::StringRef(m_register_info.getName(super)), "X")
-                && !starts_with(llvm::StringRef(m_register_info.getName(best)), "X");
+                && llvm::StringRef(m_register_info.getName(super)).starts_with("X")
+                && !llvm::StringRef(m_register_info.getName(best)).starts_with("X");
             if (width > best_width || (width == best_width && best == current) || prefer_x) {
                 best = super;
                 best_width = width;
@@ -165,9 +155,8 @@ uint32_t RegisterTable::width_bits(unsigned id)
         }
     }
     if (m_triple.isRISCV() && m_register_info.getName(id)[0] == 'X') {
-        // RISC-V's integer register classes have a size that depends on XLEN. LLVM 17 and later give none in the MC
-        // tables, and LLVM 15 and 16 give 32 whatever XLEN is, so the triple decides. A pair (`X10_X11`, for Zdinx
-        // and Zacas) is two registers wide.
+        // RISC-V's integer register classes have a size that depends on XLEN, and the MC tables give none, so the
+        // triple decides. A pair (`X10_X11`, for Zdinx and Zacas) is two registers wide.
         const llvm::StringRef name = m_register_info.getName(id);
         llvm::SmallVector<llvm::StringRef, 4> parts;
         name.split(parts, '_');
@@ -302,7 +291,7 @@ StructuredInstruction StructuredBuilder::build(
     out.operands.resize(inst.getNumOperands());
     for (unsigned index = 0; index < inst.getNumOperands(); ++index) {
         const llvm::MCOperand& operand = inst.getOperand(index);
-        const llvm::MCOperandInfo* info = index < info_count ? &operand_info_at(desc, index) : nullptr;
+        const llvm::MCOperandInfo* info = index < info_count ? &desc.operands()[index] : nullptr;
         StructuredOperand& result = out.operands[index];
         result.llvm_operand_type = info != nullptr ? info->OperandType : -1;
 

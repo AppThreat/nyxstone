@@ -3,7 +3,6 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <llvm/MC/MCAssembler.h>
-#include <llvm/MC/MCFragment.h>
 #include <llvm/MC/MCInstPrinter.h>
 #include <llvm/Support/Casting.h>
 #include <llvm/Support/raw_ostream.h>
@@ -44,17 +43,20 @@ void ELFStreamerWrapper::emitInstruction(const llvm::MCInst& inst, const llvm::M
 
     size_t fragment_bytes = 0;
     for (llvm::MCFragment& fragment : *text_section) {
-        llvm::ArrayRef<char> contents;
-        switch (fragment.getKind()) {
-        default:
+        // The emitted bytes are the fixed part followed by the optional
+        // variable tail (a relaxable instruction).
+        if (fragment.getKind() != llvm::MCFragment::FT_Data && fragment.getKind() != llvm::MCFragment::FT_Relaxable) {
             continue;
-        case llvm::MCFragment::FT_Data:
-            contents = llvm::cast<llvm::MCDataFragment>(fragment).getContents();
-            break;
-        case llvm::MCFragment::FT_Relaxable:
-            contents = llvm::cast<llvm::MCRelaxableFragment>(fragment).getContents();
-            break;
         }
+        std::vector<char> combined;
+        {
+            const llvm::ArrayRef<char> fixed = fragment.getContents();
+            const llvm::ArrayRef<char> var = fragment.getVarContents();
+            combined.reserve(fixed.size() + var.size());
+            combined.insert(combined.end(), fixed.begin(), fixed.end());
+            combined.insert(combined.end(), var.begin(), var.end());
+        }
+        const llvm::ArrayRef<char> contents(combined);
         fragment_bytes += contents.size();
 
         if (fragment_bytes <= recorded_bytes) {

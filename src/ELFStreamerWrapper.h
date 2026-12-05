@@ -4,7 +4,6 @@
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
-#include <llvm/Config/llvm-config.h>
 #include <llvm/MC/MCAsmBackend.h>
 #include <llvm/MC/MCCodeEmitter.h>
 #include <llvm/MC/MCContext.h>
@@ -44,20 +43,11 @@ public:
 
     void emitInstruction(const llvm::MCInst& inst, const llvm::MCSubtargetInfo& sti) override;
 
-    // The subsection parameter changed type in LLVM 19 (const MCExpr* -> uint32_t).
-#if LLVM_VERSION_MAJOR < 19
-    void changeSection(llvm::MCSection* section, const llvm::MCExpr* subsection) override
-    {
-        reject_non_text_section(section);
-        llvm::MCELFStreamer::changeSection(section, subsection);
-    }
-#else
     void changeSection(llvm::MCSection* section, uint32_t subsection) override
     {
         reject_non_text_section(section);
         llvm::MCELFStreamer::changeSection(section, subsection);
     }
-#endif
 
 private:
     void reject_non_text_section(const llvm::MCSection* section)

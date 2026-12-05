@@ -8,7 +8,6 @@ const R_X86_64_PLT32: u32 = 4;
 const R_ARM_THM_CALL: u32 = 10;
 const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
 const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
-const R_RISCV_CALL: u32 = 18;
 const R_RISCV_CALL_PLT: u32 = 19;
 
 /// Gives an empty label map, for an assembly that refers only to external symbols.
@@ -156,18 +155,9 @@ fn riscv_call_to_an_extern_has_one_relocation_for_both_instructions() -> Result<
     let (instructions, relocations) =
         nyxstone.assemble_to_instructions_with_relocations("call ext", 0x1000, &no_labels(), &["ext"])?;
 
-    // One relocation covers the `auipc` and the `jalr` of the pseudo instruction. LLVM 15 gives `R_RISCV_CALL`,
-    // later versions give `R_RISCV_CALL_PLT`.
+    // One relocation covers the `auipc` and the `jalr` of the pseudo instruction.
     assert_eq!(instructions[0].bytes.len(), 8);
-    let kind = relocations
-        .first()
-        .map(|relocation| relocation.kind)
-        .unwrap_or_default();
-    assert!(
-        [R_RISCV_CALL, R_RISCV_CALL_PLT].contains(&kind),
-        "unexpected relocation type {kind}"
-    );
-    assert_eq!(relocations, vec![relocation(0x1000, kind, "ext", Some(0))]);
+    assert_eq!(relocations, vec![relocation(0x1000, R_RISCV_CALL_PLT, "ext", Some(0))]);
     Ok(())
 }
 
@@ -191,5 +181,85 @@ fn riscv_pcrel_pair_for_an_extern_is_an_error() -> Result<()> {
             "'{assembly}' must be an error"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn data_directives_carry_the_label_address_on_every_architecture() -> Result<()> {
+    // LLVM 23 defers the data fixups against a defined symbol of the same
+    // section and leaves their field zeroed. Nyxstone reports only the
+    // relocations for external symbols, so it writes the field itself: an
+    // absolute reference holds the label's address at run time, as a linker
+    // would write it. Each case refers to a label from the label map in an
+    // instruction and in a data directive.
+    struct Case {
+        triple: &'static str,
+        assembly: &'static str,
+        address: u64,
+        label: u64,
+        expected: Vec<u8>,
+    }
+
+    let cases = vec![
+        // i686: `mov eax, .lbl` (a moffs32 load) and `.long .lbl` both hold
+        // 0x1100.
+        Case {
+            triple: "i686-linux-gnu",
+            assembly: "mov eax, .lbl\n.long .lbl",
+            address: 0x1000,
+            label: 0x1100,
+            expected: vec![0xa1, 0x00, 0x11, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00],
+        },
+        // armv7m: a 2-byte move, then a data word, at a start address that is
+        // 2- but not 4-byte aligned (the assembler prepends and strips an
+        // alignment breakpoint). The word still holds the label's address.
+        Case {
+            triple: "armv7m-none-eabi",
+            assembly: "movs r0, #0\n.word .lbl",
+            address: 0x1002,
+            label: 0x1102,
+            expected: vec![0x00, 0x20, 0x02, 0x11, 0x00, 0x00],
+        },
+        // AArch64: an instruction and an 8-byte data word. LLVM 20 left this
+        // field empty, because the value lived only in the RELA addend of a
+        // relocation that Nyxstone does not report.
+        Case {
+            triple: "aarch64-linux-gnueabihf",
+            assembly: "nop\n.xword .lbl",
+            address: 0x1000,
+            label: 0x1100,
+            expected: vec![0x1f, 0x20, 0x03, 0xd5, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        },
+    ];
+
+    for case in cases {
+        let nyxstone = Nyxstone::new(case.triple, NyxstoneConfig::default())?;
+        let labels = HashMap::from([(".lbl", case.label)]);
+        let bytes = nyxstone
+            .assemble_with(case.assembly, case.address, &labels)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.triple));
+        assert_eq!(bytes, case.expected, "{}: bytes of '{}'", case.triple, case.assembly);
+    }
+    Ok(())
+}
+
+#[test]
+fn thumb_literal_load_carries_the_aligned_pc_relative_field() -> Result<()> {
+    // The Thumb-2 literal load aligns its PC base down to the last 4-byte
+    // boundary (`Align(PC, 4)`) and nyxstone validates the range and the
+    // alignment of the label against that base.
+    let nyxstone = Nyxstone::new("armv7m-none-eabi", NyxstoneConfig::default())?;
+
+    // movs r0, #0 at 0x1002; the load sits at 0x1004, its base is
+    // Align(0x1008, 4) = 0x1008, so the field holds 0x1100 - 0x1008 = 0xf8.
+    let labels = HashMap::from([(".lbl", 0x1100_u64)]);
+    let bytes = nyxstone.assemble_with("movs r0, #0\nldr r0, .lbl", 0x1002, &labels)?;
+    assert_eq!(bytes, vec![0x00, 0x20, 0x3e, 0x48]);
+
+    // A 4-byte-aligned but out-of-range label is an error, not silent bytes.
+    let labels = HashMap::from([(".lbl", 0x2200_u64)]);
+    let result = nyxstone.assemble_with("movs r0, #0\nldr r0, .lbl", 0x1002, &labels);
+    assert!(result.is_err_and(|error| error.to_string().contains("out of range")));
+
     Ok(())
 }

@@ -1,4 +1,4 @@
-# Builds the static LLVM 20 libraries for the Windows wheels into $env:NYXSTONE_LLVM_PREFIX (default C:\llvm), with the
+# Builds the static LLVM libraries for the Windows wheels into $env:NYXSTONE_LLVM_PREFIX (default C:\llvm), with the
 # MSVC compiler and the DLL runtime that CPython uses. ci/build-llvm.sh does the work, in Git Bash; this script sets up
 # the Visual Studio environment first.
 #
