@@ -83,7 +83,7 @@ namespace {
     bool starts_with_any(llvm::StringRef name, std::initializer_list<const char*> prefixes)
     {
         return std::any_of(
-            prefixes.begin(), prefixes.end(), [&](const char* prefix) { return starts_with(name, prefix); });
+            prefixes.begin(), prefixes.end(), [&](const char* prefix) { return name.starts_with(prefix); });
     }
 
     // `MOVSB`, `STOSQ`: the stem and the width of a string instruction, or an empty stem.
@@ -92,7 +92,7 @@ namespace {
         static const char* const STEMS[] = { "MOVS", "CMPS", "LODS", "STOS", "SCAS", "INS", "OUTS" };
         for (const char* stem : STEMS) {
             const llvm::StringRef prefix(stem);
-            if (name.size() == prefix.size() + 1 && starts_with(name, prefix)) {
+            if (name.size() == prefix.size() + 1 && name.starts_with(prefix)) {
                 switch (name.back()) {
                 case 'B':
                     width = 1;
@@ -118,7 +118,7 @@ namespace {
     {
         for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
             const unsigned reg = ctx.reg_id(index);
-            if (reg != 0 && ends_with(llvm::StringRef(ctx.regs.info().getName(reg)), suffix)) {
+            if (reg != 0 && llvm::StringRef(ctx.regs.info().getName(reg)).ends_with(suffix)) {
                 return reg;
             }
         }
@@ -213,8 +213,8 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
     bool handled = false;
 
     // LLVM flags only the `ud` family as traps.
-    if (name_in(name, { "INT3", "INTO", "INT1", "HLT", "UD0", "UD1", "UD2" }) || starts_with(name, "UD1")
-        || starts_with(name, "UD0")) {
+    if (name_in(name, { "INT3", "INTO", "INT1", "HLT", "UD0", "UD1", "UD2" }) || name.starts_with("UD1")
+        || name.starts_with("UD0")) {
         if (!ctx.desc.isTrap()) {
             note_target_code(out, "flag:trap");
         }
@@ -228,7 +228,7 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
     // Explicit addresses: runs of five memory-typed operands. LEA is the exception: it computes an address and its
     // operand has no memory type, so the five operands after the destination are taken as the address.
     const unsigned operand_count = ctx.desc.getNumOperands();
-    const bool is_lea = starts_with(name, "LEA") && operand_count == 1 + ADDRESS_OPERANDS;
+    const bool is_lea = name.starts_with("LEA") && operand_count == 1 + ADDRESS_OPERANDS;
     for (unsigned index = 0; index < operand_count;) {
         if (!ctx.is_memory_operand(index) && !(is_lea && index == 1)) {
             ++index;
@@ -248,7 +248,7 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             // These read or write the explicit operand, and the stack through the implicit one below.
             if (starts_with_any(name, { "PUSH", "CALL", "JMP", "LJMP", "LCALL" })) {
                 access.direction = AccessDirection::Read;
-            } else if (starts_with(name, "POP")) {
+            } else if (name.starts_with("POP")) {
                 access.direction = AccessDirection::Write;
             }
             access.base = ctx.regs.get(ctx.reg_id(index));
@@ -351,17 +351,17 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
     }
 
     // Stack instructions: the access goes through the stack pointer.
-    const bool pushes = starts_with_any(name, { "PUSH", "CALL", "LCALL" }) && !starts_with(name, "PUSHA");
-    const bool pops = (starts_with(name, "POP") && !starts_with(name, "POPA") && !starts_with(name, "POPCNT"))
-        || starts_with(name, "RET") || starts_with(name, "LRET") || starts_with(name, "IRET");
+    const bool pushes = starts_with_any(name, { "PUSH", "CALL", "LCALL" }) && !name.starts_with("PUSHA");
+    const bool pops = (name.starts_with("POP") && !name.starts_with("POPA") && !name.starts_with("POPCNT"))
+        || name.starts_with("RET") || name.starts_with("LRET") || name.starts_with("IRET");
     if (pushes || pops) {
         uint32_t width = operand_size_from_name(name, pointer_size);
-        if (starts_with(name, "IRET")) {
+        if (name.starts_with("IRET")) {
             // the instruction pointer, the code segment and the flags; in 64-bit mode also the stack pointer and the
             // stack segment. Outside 64-bit mode this is the return to the same privilege level: one to an outer level
             // pops the stack pointer and segment too, which the instruction alone does not tell.
             width *= name == "IRET64" || pointer_size == 8 ? 5 : 3;
-        } else if (starts_with(name, "LCALL") || starts_with(name, "LRET")) {
+        } else if (name.starts_with("LCALL") || name.starts_with("LRET")) {
             width *= 2; // the far forms move an offset and a selector
         }
         const unsigned sp = stack_pointer(ctx);

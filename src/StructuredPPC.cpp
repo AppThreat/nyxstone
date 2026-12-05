@@ -60,7 +60,7 @@ namespace {
         const auto& table = widths();
         auto found = table.find(text);
         if (found != table.end()) {
-            return { found->second, text.size() > 2 && ends_with(llvm::StringRef(text), "UX") };
+            return { found->second, text.size() > 2 && llvm::StringRef(text).ends_with("UX") };
         }
         // D-form update: LWZU, STDU, LFDU
         if (text.size() > 2 && text.back() == 'U') {

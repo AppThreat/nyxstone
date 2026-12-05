@@ -54,7 +54,7 @@ fn main() {
     // === The following code is adapted from llvm-sys, see below for licensing ===
     let llvm_config_path = match search_llvm_config() {
         Ok(config) => config,
-        Err(e) => panic!("{e} Please either install LLVM version >= 15 into your PATH or supply the location via $NYXSTONE_LLVM_PREFIX"),
+        Err(e) => panic!("{e} Please either install LLVM 23 into your PATH or supply the location via $NYXSTONE_LLVM_PREFIX"),
     };
 
     // Tell cargo about the library directory of llvm.
@@ -62,10 +62,6 @@ fn main() {
 
     // Export information to other crates
     println!("cargo:config_path={}", llvm_config_path.display()); // will be DEP_LLVM_CONFIG_PATH
-    println!(
-        "cargo:rustc-env=NYXSTONE_LLVM_MAJOR={}",
-        get_major_version(&llvm_config_path).unwrap_or_else(|_| "0".to_string())
-    );
     println!("cargo:libdir={}", libdir); // DEP_LLVM_LIBDIR
 
     let preferences = LinkingPreferences::init();

@@ -92,9 +92,9 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "flag:syscall");
     }
 
-    // Returns and calls through a register. LLVM 15 and 16 call every JALR a call and none a return. This repeats the
-    // rules of LLVM 17 and later for every release: a jump that links a register is a call, and a jump to ra or t0
-    // that links nothing is a return.
+    // Returns and calls through a register, by the rule LLVM's own tables follow: a jump that links a register is a
+    // call, and a jump to ra or t0 that links nothing is a return. Stating it here keeps the flags fixed even where
+    // the tables disagree, and the target code records any such disagreement.
     const auto link_register = [&](unsigned index) {
         const llvm::StringRef reg = ctx.is_reg(index) ? ctx.regs.info().getName(ctx.reg_id(index)) : "";
         return reg == "X1" || reg == "X5";
@@ -122,7 +122,7 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         out.is_indirect_branch = !jump_return && !jump_call;
         out.is_branch = out.is_indirect_branch;
     }
-    // The same for direct jumps: LLVM 15 and 16 call `j` (JAL that links x0) a call.
+    // The same for direct jumps: `j` (JAL that links x0) is a branch, not a call.
     if (name == "JAL" || name == "C_J" || name == "C_JAL") {
         const bool jump_call = name == "C_JAL" || (name == "JAL" && ctx.is_reg(0) && ctx.reg_id(0) != zero);
         if (out.is_call != jump_call) {
@@ -167,7 +167,7 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
     }
     if (!known) {
         const Atomic* const atomic = std::find_if(std::begin(ATOMICS), std::end(ATOMICS),
-            [&](const Atomic& candidate) { return starts_with(name, candidate.stem); });
+            [&](const Atomic& candidate) { return name.starts_with(candidate.stem); });
         if (atomic != std::end(ATOMICS)) {
             const uint32_t width = atomic_width(name.drop_front(llvm::StringRef(atomic->stem).size()));
             if (width != 0) {
@@ -178,7 +178,7 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
             }
         }
     }
-    const bool vector = starts_with(name, "VL") || starts_with(name, "VS");
+    const bool vector = name.starts_with("VL") || name.starts_with("VS");
     if (!known && vector) {
         // Vector loads and stores move as many elements as the vector length gives, which is a run-time value.
         access.direction = direction_from_flags(ctx.desc);
@@ -207,7 +207,7 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
             break;
         }
     }
-    // LLVM 15 does not give the address operand the memory type. The layouts are fixed: a scalar load or store ends in
+    // When no operand has the memory type, the fixed layouts decide: a scalar load or store ends in
     // the base register and the offset, and an atomic or a vector load or store takes the address in its second
     // operand.
     if (!access.base.valid() && known) {

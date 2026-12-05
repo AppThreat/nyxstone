@@ -57,10 +57,10 @@ namespace {
 
     llvm::StringRef without_thumb_prefix(llvm::StringRef name)
     {
-        if (starts_with(name, "t2")) {
+        if (name.starts_with("t2")) {
             return name.drop_front(2);
         }
-        if (starts_with(name, "sys")) {
+        if (name.starts_with("sys")) {
             return name.drop_front(3);
         }
         if (name.size() > 1 && name[0] == 't' && std::isupper(static_cast<unsigned char>(name[1])) != 0) {
@@ -122,8 +122,8 @@ namespace {
     {
         const bool is_push = bare == "PUSH";
         const bool is_pop = bare == "POP";
-        const bool is_ldm = starts_with(bare, "LDM") || starts_with(bare, "VLDM");
-        const bool is_stm = starts_with(bare, "STM") || starts_with(bare, "VSTM");
+        const bool is_ldm = bare.starts_with("LDM") || bare.starts_with("VLDM");
+        const bool is_stm = bare.starts_with("STM") || bare.starts_with("VSTM");
         if (!is_push && !is_pop && !is_ldm && !is_stm) {
             return false;
         }
@@ -142,9 +142,9 @@ namespace {
             return false;
         }
         const uint32_t registers = total - list_start;
-        const bool doubles = starts_with(bare, "VLDMD") || starts_with(bare, "VSTMD");
+        const bool doubles = bare.starts_with("VLDMD") || bare.starts_with("VSTMD");
         // VLDMQ moves two doubles per Q register.
-        const uint32_t unit = starts_with(bare, "VLDMQ") || starts_with(bare, "VSTMQ") ? 16 : doubles ? 8 : 4;
+        const uint32_t unit = bare.starts_with("VLDMQ") || bare.starts_with("VSTMQ") ? 16 : doubles ? 8 : 4;
         const uint32_t width = registers * unit;
 
         MemoryAccess access;
@@ -186,7 +186,7 @@ namespace {
         access.displacement = start;
         // IB and DB step the address before each word, IA and DA after it. With writeback the base moves by the size
         // of the block in the same direction.
-        const bool updates = ends_with(ctx.name, "_UPD") || is_push || is_pop;
+        const bool updates = ctx.name.ends_with("_UPD") || is_push || is_pop;
         if (updates) {
             access.writeback = (before || after) ? Writeback::PreIndex : Writeback::PostIndex;
         }
@@ -338,13 +338,13 @@ namespace {
             return;
         }
         // Coprocessor register moves carry the load and store flags and touch no address.
-        if (is_ordering_only(ctx) || starts_with(bare, "MCR") || starts_with(bare, "MRC")) {
+        if (is_ordering_only(ctx) || bare.starts_with("MCR") || bare.starts_with("MRC")) {
             out.memory_incomplete = false;
             return;
         }
 
         const Stem* const found = std::find_if(std::begin(STEMS), std::end(STEMS),
-            [&](const Stem& candidate) { return starts_with(bare, candidate.text); });
+            [&](const Stem& candidate) { return bare.starts_with(candidate.text); });
         const Stem* stem = found != std::end(STEMS) ? found : nullptr;
         MemoryAccess access;
         if (stem == nullptr) {
@@ -356,7 +356,7 @@ namespace {
                     access.base = ctx.regs.get(ctx.reg_id(index));
                     access.first_operand = static_cast<int32_t>(index);
                     access.operand_count = 1;
-                    access.decomposed = starts_with(bare, "VLD") || starts_with(bare, "VST");
+                    access.decomposed = bare.starts_with("VLD") || bare.starts_with("VST");
                     access.writeback
                         = ctx.name.find("wb") != llvm::StringRef::npos ? Writeback::PostIndex : Writeback::None;
                     set_operand_role(out, index, "base", 0);
@@ -366,7 +366,7 @@ namespace {
             // VLD1 and VST1 without a lane move whole vector registers, so the register's size is the access size. The
             // other structure forms de-interleave, and the opcode name does not give the element count: their size
             // stays open.
-            if ((starts_with(bare, "VLD1") || starts_with(bare, "VST1")) && bare.find("LN") == llvm::StringRef::npos
+            if ((bare.starts_with("VLD1") || bare.starts_with("VST1")) && bare.find("LN") == llvm::StringRef::npos
                 && bare.find("DUP") == llvm::StringRef::npos) {
                 for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
                     if (!ctx.is_reg(index) || ctx.is_memory_operand(index)) {
@@ -416,8 +416,8 @@ namespace {
         const bool reg1 = length > 1 && ctx.is_reg(start + 1);
         const bool imm_last = ctx.is_imm(start + length - 1);
         const bool vfp = stem->text[0] == 'V';
-        const bool mode3 = starts_with(bare, "LDRH") || starts_with(bare, "LDRSH") || starts_with(bare, "LDRSB")
-            || starts_with(bare, "LDRD") || starts_with(bare, "STRH") || starts_with(bare, "STRD");
+        const bool mode3 = bare.starts_with("LDRH") || bare.starts_with("LDRSH") || bare.starts_with("LDRSB")
+            || bare.starts_with("LDRD") || bare.starts_with("STRH") || bare.starts_with("STRD");
         access.first_operand = static_cast<int32_t>(start);
         access.operand_count = static_cast<int32_t>(length);
         access.decomposed = true;
@@ -448,7 +448,7 @@ namespace {
                 displacement = raw * 4;
             } else if (name == "tLDRHi" || name == "tSTRHi") {
                 displacement = raw * 2;
-            } else if (starts_with(name, "t2LDREX") || starts_with(name, "t2STREX") || starts_with(name, "t2LDAEX")) {
+            } else if (name.starts_with("t2LDREX") || name.starts_with("t2STREX") || name.starts_with("t2LDAEX")) {
                 displacement = raw * 4;
             }
             access.displacement = displacement;
@@ -459,7 +459,7 @@ namespace {
             const int64_t raw = ctx.imm(start + 2);
             const unsigned offset_reg = ctx.reg_id(start + 1);
             set_operand_role(out, start, "base", memory_index);
-            if (starts_with(name, "t2")) {
+            if (name.starts_with("t2")) {
                 // t2LDRs: [Rn, Rm, lsl #n]
                 access.index = ctx.regs.get(offset_reg);
                 access.index_extend = "lsl";

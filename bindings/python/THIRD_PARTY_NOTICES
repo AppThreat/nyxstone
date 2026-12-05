@@ -6,7 +6,7 @@ and notices follow. The licence of nyxstone itself is in LICENSE.
 
 - nanobind, the binding library, under the BSD 3-Clause licence, and robin-map, which nanobind includes,
   under the MIT licence.
-- LLVM 20.1.8, under the Apache License 2.0 with LLVM Exceptions, with parts under the legacy LLVM licence
+- LLVM 23, under the Apache License 2.0 with LLVM Exceptions, with parts under the legacy LLVM licence
   (University of Illinois/NCSA). Its LICENSE.TXT follows in full.
 - Parts of LLVM's Support library that carry their own licence: xxHash (BSD 2-Clause), the regular
   expression library derived from Henry Spencer's and BSD's (llvm/lib/Support/COPYRIGHT.regex), and the
