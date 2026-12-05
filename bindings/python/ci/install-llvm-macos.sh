@@ -1,8 +1,8 @@
 #!/bin/sh
 # Provides the static LLVM 23 libraries for the macOS wheels.
 #
-# No official macOS binary archive exists for LLVM 23, so build-llvm.sh builds
-# the libraries from the official source archive for the deployment target of the wheel. The libraries do not use
+# No official macOS binary archive exists for LLVM 23, so build-llvm.sh builds the libraries from the official source
+# archive for the deployment target of the wheel. The libraries do not use
 # zlib, zstd or libxml2.
 #
 # Environment:

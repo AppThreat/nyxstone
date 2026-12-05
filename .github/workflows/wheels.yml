@@ -164,7 +164,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] this step is skipped for tags, which are the only runs that publish
         with:
           path: llvm-cache
-          key: llvm-static-23.1.6-${{ matrix.artifact }}-${{ hashFiles('bindings/python/ci/build-llvm.sh', 'bindings/python/ci/install-llvm-linux.sh', 'bindings/python/ci/install-llvm-macos.sh', 'bindings/python/ci/install-llvm-windows.ps1') }}
+          key: llvm-static-23.1.7-${{ matrix.artifact }}-${{ hashFiles('bindings/python/ci/build-llvm.sh', 'bindings/python/ci/install-llvm-linux.sh', 'bindings/python/ci/install-llvm-macos.sh', 'bindings/python/ci/install-llvm-windows.ps1') }}
 
       - name: Build wheels
         uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5

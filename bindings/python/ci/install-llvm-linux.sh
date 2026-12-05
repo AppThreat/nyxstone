@@ -1,8 +1,8 @@
 #!/bin/sh
 # Provides the static LLVM 23 libraries for the manylinux wheels, inside the manylinux container.
 #
-# The source build keeps the module free of the system libraries the official binary archives pull in, so build-llvm.sh builds the
-# libraries from the official source archive. A finished build is kept in $NYXSTONE_LLVM_CACHE (default /llvm-cache,
+# build-llvm.sh builds the libraries from the official source archive without zlib, zstd, libxml2 and terminfo, so the
+# wheel needs none of them on the target system. A finished build is kept in $NYXSTONE_LLVM_CACHE (default /llvm-cache,
 # which a CI job or a local run can mount from the host), so only the first wheel build per architecture pays for it.
 #
 # Environment:

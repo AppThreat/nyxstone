@@ -2,12 +2,10 @@
 # Builds the static LLVM 23 libraries that the Linux (glibc), macOS and Windows wheels link, from the official source
 # archive.
 #
-# Why not the official binary archives: the LLVM release archives for Linux and macOS (the LLVM-23.1.x-Linux-*.tar.xz
-# and LLVM-23.1.x-macOS-*.tar.xz files) are built with ThinLTO, so every object in their libLLVM*.a files is LLVM
-# bitcode. Only a linker with an LTO plugin can use them, which the manylinux images and Xcode do not have. The
-# Windows archives hold ordinary objects, but they come from two
-# builds: most libraries use the static C runtime (/MT) and those of AMDGPU, AVR, Hexagon, Lanai, LoongArch, Mips,
-# MSP430, PowerPC and others use the DLL runtime (/MD), and the linker rejects a mix (LNK2038). the musllinux
+# Why not the official binary archives: LLVM 23 publishes no macOS archive. Building from source leaves out zlib, zstd,
+# libxml2 and terminfo, which the wheels would otherwise need on the target system. The Windows archive mixes libraries
+# built against the static C runtime (/MT) with those of AMDGPU, AVR, Hexagon, Lanai, LoongArch, Mips, MSP430,
+# PowerPC and others built against the DLL runtime (/MD), and the linker rejects the mix (LNK2038). The musllinux
 # image's llvm23-static package holds ordinary objects and is used as it is.
 #
 # On Windows the script runs in Git Bash with the MSVC environment set (ci/install-llvm-windows.ps1), and builds
@@ -16,9 +14,9 @@
 # What it builds: only the libraries the binding needs (the MC layer, and the Desc, Info, AsmParser, Disassembler and
 # CodeGen libraries of every target; nyxstone registers every target's assembly printer, which lives in CodeGen),
 # without zlib, zstd, libxml2 and terminfo, so the module depends only on the C and C++ runtimes and, on Linux, on libm,
-# libpthread, libdl and librt, which are part of glibc. The sources are the official llvm-project-23.1.6.src.tar.xz,
+# libpthread, libdl and librt, which are part of glibc. The sources are the official llvm-project-23.1.7.src.tar.xz,
 # whose SHA-256 is pinned below. It equals the digest GitHub publishes for the release asset, and the archive's GPG
-# signature (llvm-project-23.1.6.src.tar.xz.sig, made by Tobias Hieta, key D574BD5D1D0E98895E3BF90044F2485E45D59042
+# signature (llvm-project-23.1.7.src.tar.xz.sig, made by Douglas Yung, key FFB3368980F3E6BB5737145A316C56D064CACBA5
 # from https://releases.llvm.org/release-keys.asc) was checked against it.
 #
 # Environment:
@@ -32,9 +30,9 @@
 #   MACOSX_DEPLOYMENT_TARGET, NYXSTONE_OSX_ARCH   macOS only: minimum macOS version and the architecture to build
 set -eu
 
-VERSION=23.1.6
+VERSION=23.1.7
 SRC_NAME="llvm-project-${VERSION}.src"
-SRC_SHA256=d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da
+SRC_SHA256=dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
 SRC_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-${VERSION}/${SRC_NAME}.tar.xz"
 
 PREFIX="${NYXSTONE_LLVM_PREFIX:?set NYXSTONE_LLVM_PREFIX}"

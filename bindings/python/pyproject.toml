@@ -63,14 +63,11 @@ before-all = "sh {package}/ci/install-llvm-linux.sh"
 environment = { NYXSTONE_LLVM_PREFIX = "/opt/llvm" }
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
-# Alpine 3.23 and the musllinux_1_2 image still carry only llvm20; the llvm23
-# packages live in Alpine edge, so the musllinux images point their apk
-# repositories at edge first.
-musllinux-x86_64-image = "blint-musl23:x86_64"
-musllinux-aarch64-image = "blint-musl23:aarch64"
+musllinux-x86_64-image = "musllinux_1_2"
+musllinux-aarch64-image = "musllinux_1_2"
 # default: auditwheel repair -w {dest_dir} {wheel}. It must end with a manylinux_2_28 tag and bundle nothing.
 
-# ----- Linux: musllinux_1_2 with the llvm23-static package of Alpine ---------------------------
+# ----- Linux: musllinux_1_2 with the llvm23-static package of Alpine edge ----------------------
 [[tool.cibuildwheel.overrides]]
 select = "*-musllinux*"
 before-all = "sh {package}/ci/install-llvm-musllinux.sh"
@@ -89,7 +86,7 @@ environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", NYXSTONE_OSX_ARCH = "arm64", 
 select = "*-macosx_x86_64"
 environment = { MACOSX_DEPLOYMENT_TARGET = "10.15", NYXSTONE_OSX_ARCH = "x86_64", NYXSTONE_LLVM_PREFIX = "$HOME/llvm23" }
 
-# ----- Windows: LLVM 23.1.6 built from source with MSVC and the DLL runtime (ci/build-llvm.sh) ---
+# ----- Windows: LLVM 23.1.7 built from source with MSVC and the DLL runtime (ci/build-llvm.sh) ---
 [tool.cibuildwheel.windows]
 before-all = "powershell -ExecutionPolicy Bypass -File {package}/ci/install-llvm-windows.ps1"
 # Forward slashes: cibuildwheel parses the value like a shell and drops backslashes ("C:\\llvm"
