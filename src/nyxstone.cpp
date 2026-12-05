@@ -823,10 +823,14 @@ tl::expected<void, std::string> Nyxstone::assemble_impl(const std::string& assem
         // relaxable instructions (and their fixups) live in the tail.
         process_region(fragment.getContents(), fragment.getFixups(), frag_offset, 0);
         process_region(fragment.getVarContents(), fragment.getVarFixups(), frag_offset, fragment.getFixedSize());
+        // process_region reports through `context`, whose diagnostic handler appends to extended_error, which
+        // cppcheck cannot follow.
+        // cppcheck-suppress knownConditionTrueFalse
         if (!extended_error.empty()) {
             break;
         }
     }
+    // cppcheck-suppress knownConditionTrueFalse
     if (!extended_error.empty()) {
         std::ostringstream error_stream;
         error_stream << "Error during assembly: " << extended_error;
