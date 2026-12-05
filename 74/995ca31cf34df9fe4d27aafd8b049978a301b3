@@ -1,0 +1,24 @@
+bindings/python/tests/test_architectures.py
+  s_4103536ba0bfe0::t_29dde5d3d7e818 52-117
+bindings/rust/tests/relocations.rs
+  s_4103536ba0bfe0::t_daedd2f881df97 158,160
+  s_4103536ba0bfe0::t_e568f17fc94943 188,190-194,204-205,211,215,221,223-225,231
+src/nyxstone.cpp
+  s_4103536ba0bfe0::t_883942825723f9 634-637,644,650,657,660,680-681,731-767,793-797,801-802
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "74995ca31cf34df9fe4d27aafd8b049978a301b3",
+  "prompts": {},
+  "sessions": {
+    "s_4103536ba0bfe0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5042ca09-950d-4459-9876-d8af3a8c84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
