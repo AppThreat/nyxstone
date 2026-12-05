@@ -202,6 +202,18 @@ bool is_ordering_only(const Context& ctx)
     return true;
 }
 
+void add_register(std::vector<RegisterAccess>& list, const RegisterRef& reg, bool implicit)
+{
+    add_unique(list, reg, implicit, false);
+}
+
+void remove_implicit_register(std::vector<RegisterAccess>& list, unsigned reg)
+{
+    list.erase(std::remove_if(list.begin(), list.end(),
+                   [&](const RegisterAccess& entry) { return entry.implicit && entry.reg.id == reg; }),
+        list.end());
+}
+
 void note_target_code(StructuredInstruction& out, const char* what)
 {
     if (std::find(out.target_code.begin(), out.target_code.end(), what) == out.target_code.end()) {
@@ -341,10 +353,12 @@ StructuredInstruction StructuredBuilder::build(
     const std::vector<unsigned> implicit_defs = implicit_registers(desc, false);
 
     // Writes that clear the rest of their family. The mask holds one bit per explicit definition, then one per
-    // implicit definition, in that order.
+    // implicit definition, in that order. A 32-bit x86 has no upper half to clear: its register tables are the
+    // 64-bit ones, so the analysis reports a clearing write to EAX that the architecture does not have.
     llvm::APInt clears(static_cast<unsigned>(std::max<size_t>(1, num_defs + implicit_defs.size())), 0);
     bool any_clears = false;
-    if (analysis != nullptr && num_defs + implicit_defs.size() > 0) {
+    const bool x86_32 = m_triple.getArch() == llvm::Triple::x86;
+    if (analysis != nullptr && !x86_32 && num_defs + implicit_defs.size() > 0) {
         any_clears = analysis->clearsSuperRegisters(m_register_info, inst, clears);
     }
     if (any_clears) {

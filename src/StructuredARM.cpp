@@ -250,7 +250,8 @@ namespace {
 void decode_arm(Context& ctx, StructuredInstruction& out)
 {
     const llvm::StringRef name = ctx.name;
-    const bool thumb = is_thumb_opcode(name);
+    // The VFP and NEON opcodes are shared by both states, so the opcode name alone does not tell Thumb code.
+    const bool thumb = is_thumb_opcode(name) || ctx.triple.isThumb() || ctx.sti.checkFeatures("+thumb-mode");
     const llvm::StringRef bare = without_thumb_prefix(name);
 
     if (name_in(name, { "BKPT", "tBKPT", "UDF", "tUDF", "t2UDF", "t__brkdiv0" })) {
@@ -300,6 +301,12 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
     }
 
     decode_arm_memory(ctx, out, bare, thumb);
+
+    // `bx lr` in ARM state decodes to BX_RET, whose printer writes the `lr` that no operand carries.
+    if (bare == "BX_RET") {
+        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("LR")), false);
+        note_target_code(out, "bx_lr");
+    }
 
     // MCInstrAnalysis marks `bx lr` in ARM state only. The Thumb form, `pop {..., pc}`, `ldr pc, [sp], #4` and
     // `mov pc, lr` return too. They are recognised by what they write and where they read from.

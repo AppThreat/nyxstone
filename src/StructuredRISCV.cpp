@@ -121,6 +121,15 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         out.is_call = jump_call;
         out.is_indirect_branch = !jump_return && !jump_call;
         out.is_branch = out.is_indirect_branch;
+        // The destination is a register: LLVM types the immediate of `jalr` PC-relative and its analysis resolves it
+        // into a direct target, but the address is rs1 + imm and no target is in the instruction.
+        out.has_branch_target = false;
+        for (StructuredOperand& operand : out.operands) {
+            if (operand.kind == OperandKind::PcRelative) {
+                operand.has_target = false;
+                operand.target = 0;
+            }
+        }
     }
     // The same for direct jumps: `j` (JAL that links x0) is a branch, not a call.
     if (name == "JAL" || name == "C_J" || name == "C_JAL") {

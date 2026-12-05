@@ -106,6 +106,12 @@ void set_operand_role(StructuredInstruction& out, unsigned operand, const char* 
 /// Records that architecture-specific code contributed `what`, once.
 void note_target_code(StructuredInstruction& out, const char* what);
 
+/// Adds `reg` to a register list unless it is there already; an explicit mention wins over an implicit one.
+void add_register(std::vector<RegisterAccess>& list, const RegisterRef& reg, bool implicit);
+
+/// Removes every implicit entry of `reg` from a register list.
+void remove_implicit_register(std::vector<RegisterAccess>& list, unsigned reg);
+
 /// Whether the instruction carries the load and store flags only to stay ordered with other memory instructions
 /// (fences, barriers, hints) and touches no address. Such an instruction has side effects LLVM does not model, no
 /// memory-typed operand and no register operand besides the predicate.
