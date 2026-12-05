@@ -1,0 +1,33 @@
+bindings/python/tests/test_structured.py
+  s_4103536ba0bfe0::t_c6e8fbe356097d 11,750-889
+src/StructuredARM.cpp
+  s_4103536ba0bfe0::t_a35747dec24267 253-254,305-310
+src/StructuredInstruction.cpp
+  s_4103536ba0bfe0::t_ea1ebac674164e 205-216,356-357,360-361
+src/StructuredMips.cpp
+  s_4103536ba0bfe0::t_edb39938c659ef 117-136
+src/StructuredPPC.cpp
+  s_4103536ba0bfe0::t_9b6588def57782 155-169
+src/StructuredRISCV.cpp
+  s_4103536ba0bfe0::t_7cff23043d9730 124-132
+src/StructuredTarget.h
+  s_4103536ba0bfe0::t_53a4879160b1c6 109-114
+src/StructuredX86.cpp
+  s_4103536ba0bfe0::t_c88d9fb4159611 228-236,359-388
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bd046aa809523c4d356715ce3a6865f84d221be0",
+  "prompts": {},
+  "sessions": {
+    "s_4103536ba0bfe0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5042ca09-950d-4459-9876-d8af3a8c84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
