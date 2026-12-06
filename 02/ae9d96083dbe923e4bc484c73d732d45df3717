@@ -1,0 +1,20 @@
+src/StructuredMips.cpp
+  s_d0f1d1015fe797::t_f9c55107b7862d 120-133
+  s_d0f1d1015fe797::t_69874235b9e3ce 117-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "02ae9d96083dbe923e4bc484c73d732d45df3717",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
