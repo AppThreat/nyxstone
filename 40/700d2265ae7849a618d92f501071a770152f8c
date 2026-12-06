@@ -1,0 +1,23 @@
+bindings/python/README.md
+  s_d0f1d1015fe797::t_e00a7fa4e58314 168
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_7d44fb64268cf2 2581-2607
+include/nyxstone_structured.h
+  s_d0f1d1015fe797::t_e00a7fa4e58314 289-295
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "40700d2265ae7849a618d92f501071a770152f8c",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
