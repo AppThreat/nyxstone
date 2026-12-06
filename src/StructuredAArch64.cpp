@@ -1094,6 +1094,27 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "pc_relative_target");
     }
 
+    // STXR, STLXR, STXP and STLXP with the status register the same as a data register or as the base register
+    // (not SP) are CONSTRAINED UNPREDICTABLE (Arm ARM, STXR: "if s == t || (s == n && n != 31)"; STXP adds s == t2).
+    if (name.starts_with("STXR") || name.starts_with("STLXR") || name.starts_with("STXP")
+        || name.starts_with("STLXP")) {
+        if (count >= 3 && ctx.is_reg(0)) {
+            const RegisterRef& status = ctx.regs.get(ctx.reg_id(0));
+            for (unsigned index = 1; index < count; ++index) {
+                if (!ctx.is_reg(index)) {
+                    continue;
+                }
+                const RegisterRef& other = ctx.regs.get(ctx.reg_id(index));
+                const bool is_base = index == count - 1;
+                const bool stack_pointer = other.name == "SP" || other.name == "WSP";
+                if (other.family == status.family && !other.family.empty() && !(is_base && stack_pointer)) {
+                    out.unpredictable = true;
+                    note_target_code(out, "unpredictable");
+                }
+            }
+        }
+    }
+
     decode_operand_values(ctx, out);
 
     // `sysl` reads a system operation into Xt, which LLVM lists as a use. `mrs` of NZCV reads the flags and `msr` to
@@ -1108,6 +1129,23 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
             out.regs_read.end());
         add_register(out.regs_written, target, false);
         note_target_code(out, "sysl_def");
+    }
+    // `smstart` and `smstop` change PSTATE.SM and PSTATE.ZA and touch no condition flag (Arm ARM, SMSTART, SMSTOP);
+    // LLVM gives them the NZCV definition of the PSTATE moves. They read no stack pointer.
+    if (name_in(name, { "MSRpstatesvcrImm1" })) {
+        remove_implicit_register(out.regs_written, ctx.regs.find("NZCV"));
+        note_target_code(out, "pstate_svcr");
+    }
+    // A floating-point instruction that LLVM says reads the FPCR (the control of rounding, flush-to-zero and trapped
+    // exceptions) can raise exceptions, which accumulate in the FPSR (Arm ARM, FPSR cumulative exception bits).
+    if (std::any_of(out.regs_read.begin(), out.regs_read.end(),
+            [](const RegisterAccess& entry) { return entry.implicit && entry.reg.name == "FPCR"; })
+        && !name_in(name, { "MRS", "MSR" })) {
+        const unsigned fpsr = ctx.regs.find("FPSR");
+        if (fpsr != 0) {
+            add_register(out.regs_written, ctx.regs.get(fpsr), true);
+            note_target_code(out, "fpsr_flags");
+        }
     }
     if (name_in(name, { "MRS", "MSR", "MSRpstateImm1", "MSRpstateImm4" })) {
         constexpr int64_t NZCV_ENCODING = 0xda10;
