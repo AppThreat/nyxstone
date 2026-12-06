@@ -20,6 +20,45 @@
 namespace nyxstone::structured {
 
 namespace {
+
+    // True for the opcode families that can raise a floating-point exception: arithmetic, fused multiply-add,
+    // comparison, conversion, rounding, reciprocal and square-root estimates, and the SVE forms of those.
+    bool is_fp_exception_opcode(llvm::StringRef name)
+    {
+        static const char* const PREFIXES[] = { "FADD", "FSUB", "FMUL", "FDIV", "FSQRT", "FMADD", "FMSUB", "FNMADD",
+            "FNMSUB", "FNMUL", "FMLA", "FMLS", "FMAX", "FMIN", "FABD", "FCMEQ", "FCMGE", "FCMGT", "FCMLE", "FCMLT",
+            "FCMNE", "FCMUO", "FACGE", "FACGT", "FACLE", "FACLT", "FCMP", "FCCMP", "FCVT", "FJCVTZS", "SCVTF", "UCVTF",
+            "FRINT", "FRECP", "FRSQRT", "FSCALE", "FCADD", "FCMLA", "FTMAD", "FTSMUL", "BFCVT", "BFMLAL", "BFDOT",
+            "BFMMLA", "FDOT", "FMMLA", "FMLAL", "FMLSL", "FMULX", "FADDP", "FADDV", "FADDA", "FMAXV", "FMINV", "FMAXP",
+            "FMINP", "FMAXNM", "FMINNM", "FNMLA", "FNMLS", "FNMAD", "FNMSB", "FMAD", "FMSB", "FRECPE", "FRECPS",
+            "FRECPX", "FLOGB", "FMOPA", "FMOPS", "BFMOPA", "BFMOPS", "FVDOT", "BFVDOT" };
+        for (const char* prefix : PREFIXES) {
+            if (name.starts_with(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // True for the Advanced SIMD (not SVE) saturating integer opcodes, which set FPSR.QC on saturation (Arm ARM, SQADD,
+    // SQDMULH and the others of the families).
+    bool is_simd_saturating_opcode(llvm::StringRef name)
+    {
+        if (name.contains("_Z")) {
+            return false;
+        }
+        static const char* const PREFIXES[]
+            = { "SQADD", "SQSUB", "UQADD", "UQSUB", "SUQADD", "USQADD", "SQABS", "SQNEG", "SQDMULH", "SQRDMULH",
+                  "SQDMULL", "SQDMLAL", "SQDMLSL", "SQRDMLAH", "SQRDMLSH", "SQSHL", "SQRSHL", "UQSHL", "UQRSHL",
+                  "SQSHRN", "SQRSHRN", "SQSHRUN", "SQRSHRUN", "UQSHRN", "UQRSHRN", "SQXTN", "SQXTUN", "UQXTN" };
+        for (const char* prefix : PREFIXES) {
+            if (name.starts_with(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The size in bytes of the element that a name's type part moves, 0 if it is not one this file knows.
     uint32_t element_width(llvm::StringRef type)
     {
@@ -1136,16 +1175,51 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         remove_implicit_register(out.regs_written, ctx.regs.find("NZCV"));
         note_target_code(out, "pstate_svcr");
     }
-    // A floating-point instruction that LLVM says reads the FPCR (the control of rounding, flush-to-zero and trapped
-    // exceptions) can raise exceptions, which accumulate in the FPSR (Arm ARM, FPSR cumulative exception bits).
-    if (std::any_of(out.regs_read.begin(), out.regs_read.end(),
-            [](const RegisterAccess& entry) { return entry.implicit && entry.reg.name == "FPCR"; })
-        && !name_in(name, { "MRS", "MSR" })) {
+    // `bl` and `blr` read no stack pointer (Arm ARM, BL, BLR): LLVM adds the use to model the calling convention.
+    if (ctx.desc.isCall() || ctx.desc.isBranch()) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("SP"));
+    }
+    // A condition of AL or NV always passes (Arm ARM, ConditionHolds: cond<3:1> == '111'), so an instruction with that
+    // condition reads no flag. The condition-select, conditional-compare and conditional-branch families all carry it
+    // as an operand with the meaning `condition`.
+    for (const StructuredOperand& operand : out.operands) {
+        if (operand.has_value && operand.value_meaning == "condition" && (operand.value == 14 || operand.value == 15)) {
+            remove_implicit_register(out.regs_read, ctx.regs.find("NZCV"));
+            note_target_code(out, "condition_always");
+        }
+    }
+    // Floating-point arithmetic, comparison, conversion and rounding read the FPCR (rounding mode, flush-to-zero, trap
+    // enables) and accumulate the exception flags in the FPSR (Arm ARM, FPCR and FPSR). The rule is by opcode family,
+    // so that every encoding of an instruction (scalar, vector, by-element, SVE) is treated alike and not only the ones
+    // that LLVM marks. Moves, `fabs`, `fneg` and `fcsel` raise no exception and are left out. The Advanced SIMD
+    // saturating integer instructions set only FPSR.QC; the SVE ones do not set it.
+    {
+        const bool reads_fpcr = std::any_of(out.regs_read.begin(), out.regs_read.end(),
+            [](const RegisterAccess& entry) { return entry.implicit && entry.reg.name == "FPCR"; });
+        const bool fp_family = is_fp_exception_opcode(name);
+        const bool saturating = is_simd_saturating_opcode(name);
+        const unsigned fpcr = ctx.regs.find("FPCR");
         const unsigned fpsr = ctx.regs.find("FPSR");
-        if (fpsr != 0) {
+        if ((reads_fpcr || fp_family) && !saturating && !name_in(name, { "MRS", "MSR" }) && fpsr != 0) {
+            if (!reads_fpcr && fpcr != 0) {
+                add_register(out.regs_read, ctx.regs.get(fpcr), true);
+            }
             add_register(out.regs_written, ctx.regs.get(fpsr), true);
             note_target_code(out, "fpsr_flags");
+        } else if (saturating && fpsr != 0) {
+            remove_implicit_register(out.regs_read, fpcr);
+            add_register(out.regs_written, ctx.regs.get(fpsr), true);
+            note_target_code(out, "fpsr_qc");
         }
+    }
+    // These instructions use no vector-length register: `addsvl` and `addspl` use the streaming vector length, which
+    // no register of this library stands for, and the immediate forms of `mov`, `fmov` and `index` write each element
+    // from a constant. `vg` stays on the instructions whose result is the vector length or a pattern of it (`rdvl`,
+    // `addvl`, `cnt*`, `ptrue`, the inc and dec forms).
+    if (name.starts_with("ADDSVL") || name.starts_with("ADDSPL") || name.starts_with("INDEX_")
+        || name.starts_with("DUP_ZI") || name.starts_with("DUPM_ZI") || name.starts_with("FDUP_ZI")) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("VG"));
+        note_target_code(out, "no_vector_length");
     }
     if (name_in(name, { "MRS", "MSR", "MSRpstateImm1", "MSRpstateImm4" })) {
         constexpr int64_t NZCV_ENCODING = 0xda10;
