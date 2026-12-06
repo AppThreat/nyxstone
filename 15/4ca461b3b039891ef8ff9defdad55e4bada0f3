@@ -1,0 +1,27 @@
+bindings/python/README.md
+  s_d0f1d1015fe797::t_6d3a79e2656e75 168-170
+src/StructuredX86.cpp
+  s_d0f1d1015fe797::t_069d42bc8b1863 780-782
+  s_d0f1d1015fe797::t_885ba1804b5866 766-776
+  s_d0f1d1015fe797::t_6d3a79e2656e75 761-763
+  s_d0f1d1015fe797::t_dc05e32dbed4db 764-765,777-779,783-786
+  s_d0f1d1015fe797::t_30060992a70026 787-788
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_6db67ab9e3ecc4 2334,2350-2364
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "154ca461b3b039891ef8ff9defdad55e4bada0f3",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
