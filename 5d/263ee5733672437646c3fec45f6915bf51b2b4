@@ -1,0 +1,20 @@
+src/StructuredARM.cpp
+  s_d0f1d1015fe797::t_e00a7fa4e58314 731,734,737,747,788-790,793-794,796-799,855-856
+  s_d0f1d1015fe797::t_412a2fcd372e05 726-730,732-733,735-736,738-746,748-750,757-763,768,770-771,786-787,857-860,863-864
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d263ee5733672437646c3fec45f6915bf51b2b4",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
