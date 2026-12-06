@@ -852,10 +852,12 @@ namespace {
                 mark_unpredictable(out);
             }
         }
-        if ((bare.starts_with("LDRD") || bare.starts_with("STRD")) && access != nullptr && ctx.is_reg(0)
-            && ctx.is_reg(1)) {
-            const RegisterRef& first = ctx.regs.get(ctx.reg_id(0));
-            const RegisterRef& second = ctx.regs.get(ctx.reg_id(1));
+        // The pre-indexed and post-indexed A32 STRD list the updated base register before the two transfer registers.
+        const unsigned skip = bare.starts_with("STRD") && (bare.ends_with("_PRE") || bare.ends_with("_POST")) ? 1 : 0;
+        if ((bare.starts_with("LDRD") || bare.starts_with("STRD")) && access != nullptr && ctx.is_reg(skip)
+            && ctx.is_reg(skip + 1)) {
+            const RegisterRef& first = ctx.regs.get(ctx.reg_id(skip));
+            const RegisterRef& second = ctx.regs.get(ctx.reg_id(skip + 1));
             if (thumb) {
                 if (bare.starts_with("LDRD") && (first == second || is_pc(first) || is_pc(second))) {
                     mark_unpredictable(out);
@@ -864,9 +866,17 @@ namespace {
                 mark_unpredictable(out);
             }
         }
-        if ((bare == "BLX" || bare == "BLXr" || bare == "tBLXr") && ctx.is_reg(0)
-            && is_pc(ctx.regs.get(ctx.reg_id(0)))) {
-            mark_unpredictable(out);
+        // BLX (register) with the PC as the register: in Thumb the predicate operands come first.
+        if (bare == "BLX" || bare == "BLXr" || bare == "tBLXr") {
+            for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+                const llvm::MCOperandInfo* info = ctx.operand_info(index);
+                if (ctx.is_reg(index) && (info == nullptr || !info->isPredicate()) && ctx.reg_id(index) != 0) {
+                    if (is_pc(ctx.regs.get(ctx.reg_id(index)))) {
+                        mark_unpredictable(out);
+                    }
+                    break;
+                }
+            }
         }
     }
 } // namespace
