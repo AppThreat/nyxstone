@@ -2156,6 +2156,69 @@ def test_aarch64_adr_and_adrp_targets():
     assert [op.target for op in adrp.operands if op.has_target] == [0x2000]
 
 
+def test_x86_rel8_branches_with_a_16_bit_operand_size_wrap_at_16_bits():
+    # With an effective operand size of 16 bits the new IP is (IP + rel) AND 0xFFFF (Intel SDM, Jcc and JMP): in 32-bit
+    # mode the 0x66 prefix selects it, in 16-bit mode it is the default. Bytes: 66 74 f0 (je -16) and 66 eb 10 (jmp +16)
+    # at 0x40000000, with ((0x40000003 - 16) & 0xffff) = 0xfff3 and ((0x40000003 + 16) & 0xffff) = 0x13. Without the
+    # prefix the target is the full 32-bit sum.
+    (je,) = decode("i386-linux-gnu", "", 0x40000000, "6674f0")
+    assert je.branch_target == 0xFFF3
+    (jmp,) = decode("i386-linux-gnu", "", 0x40000000, "66eb10")
+    assert jmp.branch_target == 0x13
+    (plain,) = decode("i386-linux-gnu", "", 0x40000000, "74f0")
+    assert plain.branch_target == 0x40000002 - 16
+    (real,) = decode("i386-linux-code16", "", 0x1000, "74f0")
+    assert real.branch_target == 0x1002 - 16
+    (prefixed,) = decode("i386-linux-code16", "", 0x1000, "66eb10")
+    assert prefixed.branch_target == 0x1003 + 16
+
+
+def test_x86_64_xlatb_segment_prefix_after_a_rex_byte():
+    # A REX byte that does not come right before the opcode is ignored, and the segment prefix after it still applies
+    # (Intel SDM Vol. 2, 2.2.1). Bytes: 47 2e d7 (cs) and 40 64 d7 (fs).
+    assert access(decode("x86_64-linux-gnu", "", 0x1000, "472ed7")[0]).segment.asm_name == "cs"
+    assert access(decode("x86_64-linux-gnu", "", 0x1000, "4064d7")[0]).segment.asm_name == "fs"
+
+
+def test_x86_sign_extension_pairs_write_only_the_upper_register():
+    # CWD, CDQ and CQO copy the sign of AX, EAX or RAX into DX, EDX or RDX and leave the accumulator alone; CWDE and CDQE
+    # widen the accumulator in place (Intel SDM, CBW/CWDE/CDQE and CWD/CDQ/CQO). Bytes: 99, 48 99, 66 99, 98, 48 98.
+    for triple, code, written in (("i386-linux-gnu", "99", {"edx"}), ("x86_64-linux-gnu", "4899", {"rdx"}),
+                                  ("i386-linux-gnu", "6699", {"dx"}), ("i386-linux-gnu", "98", {"eax"}),
+                                  ("x86_64-linux-gnu", "4898", {"rax"})):
+        (insn,) = decode(triple, "", 0x1000, code)
+        assert regs(insn.regs_written) == written, code
+
+
+def test_x86_printed_registers_keep_their_implicit_results_implicit():
+    # `push rsp` writes RSP as part of the push, `mul eax` writes EAX and EDX and `div edx` writes EAX and EDX (Intel SDM,
+    # PUSH, MUL, DIV). The printed register is a use operand and the definition of the register stays implicit. Bytes: 54,
+    # f7 e0, f7 f2.
+    (push,) = decode("x86_64-linux-gnu", "", 0x1000, "54")
+    assert _implicit(push.regs_read, "rsp") == [False] and _implicit(push.regs_written, "rsp") == [True]
+    (mul,) = decode("i386-linux-gnu", "", 0x1000, "f7e0")
+    assert _implicit(mul.regs_read, "eax") == [False]
+    assert _implicit(mul.regs_written, "eax") == [True] and _implicit(mul.regs_written, "edx") == [True]
+    (div,) = decode("i386-linux-gnu", "", 0x1000, "f7f2")
+    assert _implicit(div.regs_read, "edx") == [False]
+    assert _implicit(div.regs_written, "eax") == [True] and _implicit(div.regs_written, "edx") == [True]
+
+
+def test_x86_cmpxchg_byte_mov_to_segment_and_pushaw_follow_the_manual():
+    # CMPXCHG r/m8, r8 compares AL (Intel SDM, CMPXCHG). MOV Sreg, r/m16 reads a word and writes the segment register. The
+    # stack pointer of PUSHA and POPA is ESP in 32-bit code with a 16-bit operand size, since the stack-size attribute of
+    # SS decides (Intel SDM, PUSHA/PUSHAD). Bytes: 0f b0 0b; 8e 1d 00 10 00 00; 66 60.
+    (cmpxchg,) = decode("i386-linux-gnu", "", 0x1000, "0fb00b")
+    assert "al" in regs(cmpxchg.regs_read) and "al" in regs(cmpxchg.regs_written)
+    assert "eax" not in regs(cmpxchg.regs_read) and "eax" not in regs(cmpxchg.regs_written)
+    (mov,) = decode("i386-linux-gnu", "", 0x1000, "8e1d00100000")
+    assert regs(mov.regs_written) == {"ds"} and access(mov).direction.name == "Read" and access(mov).width_bytes == 2
+    (pusha,) = decode("i386-linux-gnu", "", 0x1000, "6660")
+    assert access(pusha).base.asm_name == "esp" and access(pusha).width_bytes == 16
+    (popa,) = decode("i386-linux-gnu", "", 0x1000, "6661")
+    assert access(popa).base.asm_name == "esp" and access(popa).width_bytes == 16
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

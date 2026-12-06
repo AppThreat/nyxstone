@@ -195,6 +195,26 @@ namespace {
         return mode == 32 ? 16 : 32;
     }
 
+    // Whether the operand size is 16 bits outside 64-bit mode: in 16-bit mode without an operand-size prefix (0x66), in
+    // 32-bit mode with one (Intel SDM Vol. 1, 3.3.1).
+    bool operand_size_is_16(const Context& ctx, const StructuredInstruction& out)
+    {
+        if (ctx.triple.getArch() == llvm::Triple::x86_64) {
+            return false;
+        }
+        const bool mode16 = ctx.triple.getEnvironment() == llvm::Triple::CODE16 || ctx.sti.checkFeatures("+16bit-mode");
+        bool prefix = false;
+        for (const uint8_t byte : out.bytes) {
+            const bool legacy = byte == 0xF0 || byte == 0xF2 || byte == 0xF3 || byte == 0x2E || byte == 0x36
+                || byte == 0x3E || byte == 0x26 || byte == 0x64 || byte == 0x65 || byte == 0x66 || byte == 0x67;
+            if (!legacy) {
+                break;
+            }
+            prefix = prefix || byte == 0x66;
+        }
+        return mode16 != prefix;
+    }
+
     uint64_t truncate_address(uint64_t address, unsigned bits)
     {
         return bits >= 64 ? address : address & ((uint64_t { 1 } << bits) - 1);
@@ -675,10 +695,12 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         handled = true;
     }
 
-    // A near branch with a 16-bit displacement outside 64-bit mode wraps the new instruction pointer at 16 bits:
-    // IP <- (IP + rel16) AND 0xFFFF (Intel SDM, CALL and JMP, operand size 16).
+    // A near branch with a 16-bit operand size outside 64-bit mode (a rel16 form, or a rel8 form with the effective
+    // operand size of 16) wraps the new instruction pointer at 16 bits: IP <- (IP + rel) AND 0xFFFF (Intel SDM, CALL,
+    // JMP and Jcc, operand size 16).
     if (ctx.triple.getArch() != llvm::Triple::x86_64 && out.has_branch_target
-        && name_in(name, { "CALLpcrel16", "JMP_2", "JCC_2" })) {
+        && (name_in(name, { "CALLpcrel16", "JMP_2", "JCC_2" })
+            || (name_in(name, { "JMP_1", "JCC_1" }) && operand_size_is_16(ctx, out)))) {
         out.branch_target &= 0xffff;
         for (StructuredOperand& operand : out.operands) {
             if (operand.has_target) {
@@ -686,6 +708,14 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             }
         }
         note_target_code(out, "pc_relative_target");
+    }
+
+    // `cwd`, `cdq` and `cqo` copy the sign of the accumulator into DX, EDX or RDX and leave the accumulator as it is
+    // (Intel SDM, CWD/CDQ/CQO); LLVM lists the accumulator among their definitions.
+    if (name_in(name, { "CWD", "CDQ", "CQO" })) {
+        const char* const accumulator = name == "CWD" ? "AX" : name == "CDQ" ? "EAX" : "RAX";
+        remove_implicit_register(out.regs_written, ctx.regs.find(accumulator));
+        note_target_code(out, "sign_extension_pair");
     }
 
     // Fences and system instructions are flagged as loads and stores to keep them in order, and touch no address.
