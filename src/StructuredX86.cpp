@@ -343,29 +343,24 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "x87_top");
     }
 
-    // x87 instructions whose operand st(i) is st(0) alias the implicit ST(0) of the descriptor. A register list holds a
-    // register once, so the flag follows the printed text: the destination that the printer writes first (`st` or
-    // `st(0)` of `fadd st, st(0)`, `fcmove st, st(0)`) is an explicit write, and the source ST(0) of `fst st(0)` and
-    // `fstp st(0)`, which the printer does not name, is an implicit read.
+    // x87 instructions whose operand st(i) is st(0) alias the implicit ST(0) of the descriptor, and a register list
+    // holds a register once, so the flag follows the role that the printer names. The forms with ST(0) as destination
+    // (`fadd st, st(i)`, `fcmove st, st(i)`, opcodes `*_FST0r` and `CMOV*_F`) print it first, so its write is explicit,
+    // and so is the write of `fadd st(0), st` (`*_FrST0`, `*_FPrST0`) when st(i) is st(0). The source ST(0) of
+    // `fst st(i)` and `fstp st(i)` is never printed, so its read is implicit also when st(i) is st(0). The opcode and
+    // its operand decide this, not the printed text, so prefixes such as `addr32` do not change it.
     {
-        const llvm::StringRef text = ctx.text.trim();
-        const size_t space = text.find_first_of(" \t");
-        const std::string mnemonic = text.substr(0, space).lower();
-        std::string first;
-        if (space != llvm::StringRef::npos) {
-            first = text.substr(space).split(',').first.trim().lower();
-        }
         const unsigned top_id = ctx.regs.find("ST0");
-        const bool destination_is_top = first == "st" || first == "st(0)";
-        const bool arithmetic = llvm::StringRef(mnemonic).starts_with("fcmov")
-            || name_in(mnemonic.c_str(), { "fadd", "fmul", "fsub", "fsubr", "fdiv", "fdivr" });
-        if (top_id != 0 && destination_is_top && arithmetic) {
+        const bool operand_is_top = ctx.is_reg(0) && ctx.reg_id(0) == top_id;
+        const bool top_destination = (name.starts_with("CMOV") && name.ends_with("_F")) || name.ends_with("_FST0r")
+            || ((name.ends_with("_FrST0") || name.ends_with("_FPrST0")) && operand_is_top);
+        if (top_id != 0 && top_destination) {
             for (RegisterAccess& entry : out.regs_written) {
                 if (entry.reg == ctx.regs.get(top_id)) {
                     entry.implicit = false;
                 }
             }
-        } else if (top_id != 0 && first == "st(0)" && (mnemonic == "fst" || mnemonic == "fstp")) {
+        } else if (top_id != 0 && operand_is_top && name_in(name, { "ST_Frr", "ST_FPrr" })) {
             for (RegisterAccess& entry : out.regs_read) {
                 if (entry.reg == ctx.regs.get(top_id)) {
                     entry.implicit = true;

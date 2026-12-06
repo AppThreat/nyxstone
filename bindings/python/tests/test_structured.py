@@ -2292,7 +2292,7 @@ def test_arm_vld3_and_vld4_with_the_pc_and_a_base_update_are_not_complete():
     assert not arm("0d0421f4").memory_incomplete and access(arm("0d0421f4")).width_bytes == 24
 
 
-def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_text():
+def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_role():
     # FCMOVcc ST(0), ST(i) and FADD ST(0), ST(i) write ST(0) and read ST(0) and ST(i); FST and FSTP ST(i) read ST(0) and write
     # ST(i) (Intel SDM, FCMOVcc, FADD, FST). When ST(i) is ST(0) the printer still writes `st` as the destination, so the
     # write of ST(0) is explicit; `fst st(0)` and `fstp st(0)` do not name the source, so their read of ST(0) is implicit.
@@ -2312,6 +2312,17 @@ def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_text(
     for code in ("ddd1", "ddd9"):
         insn = x87(code)
         assert _implicit(insn.regs_read, "st") == [True] and _implicit(insn.regs_written, "st(1)") == [False], code
+    # The flags come from the opcode and its operand, so an address-size or segment prefix, which the printer shows as
+    # `addr32` or `addr16` before the mnemonic and which does not change an x87 register form, leaves them alone.
+    for triple in ("x86_64-linux-gnu", "i686-linux-gnu"):
+        for prefix in ("67", "2e"):
+            for code in ("dac8", "dac0", "d8c0", "dcc0"):
+                insn = decode(triple, "", 0, prefix + code)[0]
+                assert _implicit(insn.regs_written, "st") == [False], (triple, prefix, code)
+            for code in ("ddd0", "ddd8"):
+                insn = decode(triple, "", 0, prefix + code)[0]
+                assert _implicit(insn.regs_read, "st") == [True], (triple, prefix, code)
+                assert _implicit(insn.regs_written, "st") == [False], (triple, prefix, code)
 
 
 def test_arm_multiplies_that_write_the_pc_are_unpredictable_and_no_return():
