@@ -555,7 +555,7 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
 }
 
 namespace {
-    llvm::StringRef register_name(Context& ctx, unsigned operand)
+    llvm::StringRef register_name(const Context& ctx, unsigned operand)
     {
         return ctx.is_reg(operand) ? llvm::StringRef(ctx.regs.info().getName(ctx.reg_id(operand))) : llvm::StringRef();
     }
