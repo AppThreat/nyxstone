@@ -2605,6 +2605,17 @@ def test_arm_svc_reads_no_stack_pointer_byte():
     # SVC reads no SP (Arm ARM, SVC); 000000ef is svc #0.
     assert "sp" not in regs(arm("000000ef").regs_read)
 
+def test_arm_strd_base_update_forms_and_blx_pc_in_thumb():
+    # A32 STRD (immediate) is UNPREDICTABLE only for an odd Rt, t2 == 15 or wback with n in {15, t, t2} (Arm ARM, STRD
+    # (immediate)), so a base update with a base that differs from the transfer registers is allowed. Bytes: strdeq r2, r3,
+    # [r9, #-178]! (f22b6901), strdvs r10, r11, [r5, #-157]! (fda96561), strdeq r6, r7, [r3], #-162 (f26a4300). BLX (register)
+    # with m == 15 is UNPREDICTABLE in T32 as in A32 (Arm ARM, BLX (register)): Thumb blx pc (f847) and ARM blx pc
+    # (3fff2fe1) are marked; blx lr (3eff2fe1), Thumb blx r8 (4047) are allowed, and Thumb bx pc (7847) is allowed.
+    for code in ("f22b6901", "fda96561", "f26a4300"):
+        assert not arm(code).unpredictable, code
+    assert thumb("f847").unpredictable and arm("3fff2fe1").unpredictable
+    assert not arm("3eff2fe1").unpredictable and not thumb("4047").unpredictable and not thumb("7847").unpredictable
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
