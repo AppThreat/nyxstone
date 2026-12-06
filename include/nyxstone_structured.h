@@ -83,8 +83,10 @@ struct StructuredOperand {
     /// other operand, whose `imm` is the value. `value_meaning` says what it is: `rotated_immediate` (ARM and Thumb
     /// modified immediate: the 8-bit value rotated right by twice the rotation field, as a 32-bit number),
     /// `shift_amount` (the shift amount of an ARM register operand shifted by an immediate, 0 to 32, with `asr #32`
-    /// and `lsr #32` as 32 and `ror #0` as `rrx` with 1) or `address_offset` (the decoded offset of an ARM
-    /// post-indexed access, or of a coprocessor transfer).
+    /// and `lsr #32` as 32 and `ror #0` as `rrx` with 1, also for the shift of a memory index), `coprocessor` and
+    /// `coprocessor_register` (the coprocessor number and the register `CRd` of an ARM `ldc`, `stc`, `ldc2` or `stc2`,
+    /// which LLVM gives as plain numbers although no general register is meant) or `coprocessor_option` (the option
+    /// of the unindexed `ldc p5, c6, [r2], {5}` form).
     bool has_value = false;
     int64_t value = 0;
     std::string value_meaning;

@@ -39,7 +39,7 @@ The package and the LLVM version it is linked with are available at run time:
 ```python
 import nyxstone
 
-nyxstone.__version__   # '0.3.1'
+nyxstone.__version__   # '0.3.2'
 nyxstone.llvm_version  # '23.1.7'
 ```
 
@@ -132,7 +132,19 @@ Each result carries:
 - the registers read and written, explicit ones first and then LLVM's implicit ones, each with the architectural
   register that holds it (`eax` and `al` give `RAX`, `w0` gives `X0`) and its width;
 - the memory accesses, each split into base, index, scale, displacement, segment, direction, writeback and width in
-  bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand` or `list`);
+  bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand`, `list`, `element` for
+  a NEON lane access or `first_word` for an ARM coprocessor transfer);
+- for a memory access with writeback, `writeback_offset` (the decoded amount the base changes by, `None` when a
+  register supplies it, in which case that register's operand has the role `writeback_offset`) on ARM, Thumb and
+  AArch64, for pre-indexed, post-indexed and block forms alike;
+- for AArch64 tag instructions, `allocation_tags_only` (`stg`, `st2g` and `ldg` work on tags and not data), and for SVE
+  and SME accesses, whose extent depends on the vector length, `vl_scaled` with `vl_unit_divisor` and `vl_unit_count`
+  (the access is at most `count` units of `VL / divisor` bytes, `width_bytes` is 0) and `displacement_in_vl_units`
+  (the displacement counts units of `VL / divisor` bytes, as in `[x0, #3, mul vl]`, and is not a byte count);
+- for an immediate operand whose LLVM encoding packs fields, `value` and `value_meaning`: `rotated_immediate` (an ARM
+  modified immediate, decoded to the 32-bit number), `shift_amount` with `shift` (the decoded shift of an ARM register
+  operand, where `lsr #32` and `asr #32` are 32 and `rrx` is 1), and for `ldc`, `stc`, `ldc2` and `stc2`
+  `coprocessor`, `coprocessor_register` and `coprocessor_option`;
 - for 32-bit ARM the condition code and the position in a Thumb IT block, and for MIPS whether the instruction sits in
   a delay slot;
 - `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so
