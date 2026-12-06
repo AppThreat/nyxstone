@@ -1,0 +1,23 @@
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_10cb58837c16f4 2687-2697
+src/StructuredX86.cpp
+  s_d0f1d1015fe797::t_262c38d3bfb9d5 208,212-222,228,231-232
+  s_d0f1d1015fe797::t_10cb58837c16f4 210-211
+  s_d0f1d1015fe797::t_7c020d49c1bbcb 233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "df2641546e01f3d26c31495c6e59c02743075f97",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
