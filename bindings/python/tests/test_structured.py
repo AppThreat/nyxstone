@@ -1526,6 +1526,65 @@ def test_arm_post_index_offsets_are_decoded():
     assert access(arm("0400b1e4")).writeback_offset == 4
     assert access(arm("f20011e0")).has_writeback_offset is False
 
+def _implicit(entries, name):
+    return [e.implicit for e in entries if e.reg.asm_name == name]
+
+
+def test_arm_blx_register_writes_lr_implicitly():
+    # BLX (register) reads Rm and writes LR as a side effect of the call, LR is not an operand of the instruction (Arm ARM,
+    # BLX (register), A1 and T1). `blx lr` has LR as its operand, so LR is read explicitly and still written implicitly.
+    for insn in (arm("3eff2fe1"), thumb("f047")):
+        assert insn.kind.name == "IndirectCall"
+        assert _implicit(insn.regs_written, "lr") == [True]
+        assert _implicit(insn.regs_read, "lr") == [False]
+    # `bx lr` has no implicit register at all and `blx r12` reads r12 explicitly (Arm ARM, BX and BLX (register)).
+    assert _implicit(arm("1eff2fe1").regs_read, "lr") == [False]
+    assert _implicit(arm("3cff2fe1").regs_read, "r12") == [False]
+
+
+def test_arm_thumb_subs_pc_lr_is_a_return():
+    # SUBS PC, LR, #imm8 (T32 encoding T1 of SUBS PC, LR and related instructions, Arm ARM) reads LR and SPSR, writes the PC
+    # and restores CPSR from SPSR. `subs pc, lr, #4` is the usual exception return. Bytes: subs pc, lr, #4.
+    insn = thumb("def3048f")
+    assert insn.kind.name == "Return"
+    assert {"lr", "spsr"} <= regs(insn.regs_read)
+    assert {"pc", "cpsr"} <= regs(insn.regs_written)
+
+
+def test_arm_unprivileged_halfword_offsets_are_signed():
+    # LDRHT, LDRSHT, LDRSBT with an immediate (Arm ARM, A1 encodings) add or subtract the 8-bit offset after the access,
+    # U (bit 23) selects the sign. Bytes: ldrht r0, [r1], #4; ldrsht r0, [r1], #-62; ldrsbt r0, [r1], #-3.
+    assert access(arm("b400f1e0")).writeback_offset == 4
+    assert access(arm("be0371e0")).writeback_offset == -62
+    assert access(arm("d30071e0")).writeback_offset == -3
+
+
+def test_arm_neon_post_index_register_is_the_writeback_offset():
+    # VLD1 (multiple single elements) with Rm other than 13 and 15 adds Rm to the base after the access (Arm ARM, VLD1,
+    # post-indexed register). Bytes: vld1.8 {d1}, [r3:64], lr; vld1.8 {d1}, [r3], r2.
+    for text, name in (("1e1723f4", "lr"), ("021723f4", "r2")):
+        insn = arm(text, address=0x1000)
+        roles = {op.reg.asm_name: op.role for op in insn.operands if op.kind.name == "Register"}
+        assert roles[name] == "writeback_offset"
+
+
+def test_arm_register_offsets_report_their_sign():
+    # LDR (register), A1: U (bit 23) selects add or subtract of Rm (Arm ARM). Bytes: ldr r0, [r1], -r2; ldr r0, [r1], r2;
+    # ldrsh r0, [r10, -r0]!.
+    assert access(arm("020011e6")).index_subtract is True
+    assert access(arm("020091e6")).index_subtract is False
+    assert access(arm("f0003ae1")).index_subtract is True
+
+
+def test_arm_pre_index_and_block_transfers_report_writeback_offsets():
+    # Pre-indexed forms update the base to the address (Arm ARM, LDRSB (immediate), pre-indexed; LDC). A block transfer
+    # with writeback moves the base by the number of registers times four, down for DA and DB (Arm ARM, STM and LDM).
+    # Bytes: ldrsb r0, [r1, #-3]!; ldc p1, c2, [r3, #8]!; stmda r0!, {r1, r2}.
+    assert access(arm("d30071e1")).writeback_offset == -3
+    assert access(arm("0221b3ed")).writeback_offset == 8
+    assert access(arm("060020e8")).writeback_offset == -8
+
+
 def test_arm_neon_structure_forms_list_every_register_with_their_width():
     # VLD2, VLD3, VLD4 and the matching stores move the registers of the list whole, 8 bytes for each D register, and a
     # lane or replicating form moves one element for each register of the structure (Arm ARM, VLD2 to VLD4, VST2 to

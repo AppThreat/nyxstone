@@ -138,6 +138,7 @@ Each result carries:
 - for a memory access with writeback, `writeback_offset` (the decoded amount the base changes by, `None` when a
   register supplies it, in which case that register's operand has the role `writeback_offset`) on ARM, Thumb and
   AArch64, for pre-indexed, post-indexed and block forms alike;
+- for an ARM access whose index register is subtracted (`ldr r0, [r1], -r2`), `index_subtract`;
 - for AArch64 tag instructions, `allocation_tags_only` (`stg`, `st2g` and `ldg` work on tags and not data), and for SVE
   and SME accesses, whose extent depends on the vector length, `vl_scaled` with `vl_unit_divisor` and `vl_unit_count`
   (the access is at most `count` units of `VL / divisor` bytes, `width_bytes` is 0) and `displacement_in_vl_units`

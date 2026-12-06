@@ -145,6 +145,10 @@ struct MemoryAccess {
     /// register (the operand with the role `writeback_offset`).
     bool has_writeback_offset = false;
     int64_t writeback_offset = 0;
+    /// The index register of an ARM access (`ldr r0, [r1, -r2]`, `ldr r0, [r1], -r2`, `ldrh r0, [r1], -r2`) is
+    /// subtracted. `scale` is -1 as well when the index is part of the address; for a post-indexed access the register
+    /// is the operand with the role `writeback_offset`, no index of the access, and this flag gives its sign.
+    bool index_subtract = false;
     /// The access works on the allocation tags of the 16-byte granules in `width_bytes`, and not on the data
     /// (AArch64 `stg`, `st2g`, `ldg`). `stgp` writes data and a tag, and `stzg` and `stz2g` write zero data and tags:
     /// they are ordinary writes, and this is false for them.

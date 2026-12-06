@@ -112,6 +112,7 @@ def structured_to_dict(insn: "StructuredInstruction") -> dict:
                 "index_shift": m.index_shift,
                 "writeback": m.writeback.name,
                 "writeback_offset": m.writeback_offset if m.has_writeback_offset else None,
+                "index_subtract": m.index_subtract,
                 "allocation_tags_only": m.allocation_tags_only,
                 "element_addressed": m.element_addressed,
                 "base_is_vector": m.base_is_vector,

@@ -118,6 +118,12 @@ namespace {
 
     bool name_is(const Context& ctx, const char* name) { return ctx.name == name; }
 
+    void set_writeback_offset(MemoryAccess& access, int64_t offset)
+    {
+        access.has_writeback_offset = true;
+        access.writeback_offset = offset;
+    }
+
     // Load- and store-multiple, push and pop: base register and a list of registers.
     bool decode_block_transfer(Context& ctx, StructuredInstruction& out, llvm::StringRef bare)
     {
@@ -190,6 +196,12 @@ namespace {
         const bool updates = ctx.name.ends_with("_UPD") || is_push || is_pop;
         if (updates) {
             access.writeback = (before || after) ? Writeback::PreIndex : Writeback::PostIndex;
+            // The base moves by the size of the block, down for the decrementing forms and `push`.
+            const bool decrements
+                = is_push || bare.find("DB") != llvm::StringRef::npos || bare.find("DA") != llvm::StringRef::npos;
+            if (width != 0) {
+                set_writeback_offset(access, decrements ? -static_cast<int64_t>(width) : static_cast<int64_t>(width));
+            }
         }
         for (uint32_t index = 0; index < registers; ++index) {
             set_operand_role(out, list_start + index, "register_list", 0);
@@ -225,17 +237,12 @@ namespace {
             }
             access.writeback = in_list ? Writeback::None : Writeback::PostIndex;
             if (!in_list) {
+                set_writeback_offset(access, static_cast<int64_t>(width));
                 add_register(out.regs_written, ctx.regs.get(base), false);
             }
         }
         out.memory.push_back(std::move(access));
         return true;
-    }
-
-    void set_writeback_offset(MemoryAccess& access, int64_t offset)
-    {
-        access.has_writeback_offset = true;
-        access.writeback_offset = offset;
     }
 
     void set_value(
@@ -422,6 +429,16 @@ namespace {
             set_operand_role(out, 1, "index", 0);
             out.memory.push_back(std::move(access));
             out.memory_incomplete = false;
+        }
+        // `subs pc, lr, #imm` has no register operands in LLVM's description. It is the exception return: PC is LR
+        // minus the immediate and the CPSR is restored from the SPSR (Arm ARM, SUBS PC, LR and related instructions).
+        if (ctx.name == "t2SUBS_PC_LR") {
+            add_register(out.regs_read, ctx.regs.get(ctx.regs.find("LR")), true);
+            add_register(out.regs_read, ctx.regs.get(ctx.regs.find("SPSR")), true);
+            add_register(out.regs_written, ctx.regs.get(ctx.regs.find("PC")), true);
+            add_register(out.regs_written, ctx.regs.get(ctx.regs.find("CPSR")), true);
+            out.is_return = true;
+            note_target_code(out, "status_register");
         }
         // The table lookups with three or four table registers name only the first of them.
         if (bare.starts_with("VTBL") || bare.starts_with("VTBX")) {
@@ -647,7 +664,10 @@ namespace {
                 }
             } else if (register_step) {
                 for (unsigned index = base_operand + 1; index < ctx.inst.getNumOperands(); ++index) {
-                    if (ctx.is_reg(index) && register_name(ctx, index).starts_with("R")) {
+                    // The step register is any general register, `lr` included.
+                    if (ctx.is_reg(index) && ctx.reg_id(index) != 0 && out.operands[index].role.empty()
+                        && !register_name(ctx, index).starts_with("D") && !register_name(ctx, index).starts_with("Q")
+                        && !register_name(ctx, index).starts_with("CPSR")) {
                         out.operands[index].role = "writeback_offset";
                         break;
                     }
@@ -691,6 +711,7 @@ namespace {
             set_operand_role(out, 3, "displacement", 0);
             if (bare.ends_with("_PRE")) {
                 access.writeback = Writeback::PreIndex;
+                set_writeback_offset(access, access.displacement);
             }
         } else if (bare.ends_with("_POST")) {
             // `postidx_imm8s4`: bit 8 set adds, the low eight bits count words. The access is at the base itself.
@@ -836,6 +857,9 @@ namespace {
                 displacement = raw * 2;
             } else if (name.starts_with("t2LDREX") || name.starts_with("t2STREX") || name.starts_with("t2LDAEX")) {
                 displacement = raw * 4;
+            } else if (name_in(name, { "LDRHTi", "LDRSHTi", "LDRSBTi", "STRHTi" })) {
+                // `postidx_imm8`: bit 8 set adds the eight-bit immediate (Arm ARM, LDRHT, encoding A2).
+                displacement = (((raw >> 8) & 1) != 0 ? 1 : -1) * (raw & 0xff);
             }
             access.displacement = displacement;
             set_operand_role(out, start, "base", memory_index);
@@ -854,9 +878,18 @@ namespace {
                 set_operand_role(out, start + 1, "index", memory_index);
                 set_operand_role(out, start + 2, "shift", memory_index);
             } else if (mode3) {
-                const Packed packed = unpack_mode3(raw);
+                Packed packed = unpack_mode3(raw);
+                // The unprivileged halfword and signed-byte forms use the post-index operands of the Thumb and
+                // addressing-mode-3 encodings instead: bit 8 set adds the immediate, and the register form has a
+                // separate add flag of 1 or 0.
+                if (name.ends_with("Ti")) {
+                    packed.subtract = ((raw >> 8) & 1) == 0;
+                } else if (name.ends_with("Tr")) {
+                    packed.subtract = raw == 0;
+                }
                 if (offset_reg != 0) {
                     access.index = ctx.regs.get(offset_reg);
+                    access.index_subtract = packed.subtract;
                     access.scale = packed.subtract ? -1 : 1;
                     set_operand_role(out, start + 1, "index", memory_index);
                 } else {
@@ -867,6 +900,7 @@ namespace {
                 const Packed packed = unpack_mode2(raw);
                 if (offset_reg != 0) {
                     access.index = ctx.regs.get(offset_reg);
+                    access.index_subtract = packed.subtract;
                     access.scale = packed.subtract ? -1 : 1;
                     access.index_extend = shift_name((raw >> 13) & 7);
                     access.index_shift = static_cast<uint32_t>(packed.amount);
@@ -895,6 +929,10 @@ namespace {
 
         // A post-indexed access reaches the base itself, and the offset is the update that follows. A register
         // offset is then no index of the access and stays on as the operand of the update.
+        if (access.writeback == Writeback::PreIndex && !access.index.valid() && access.decomposed
+            && !access.has_writeback_offset) {
+            set_writeback_offset(access, access.displacement);
+        }
         if (access.writeback == Writeback::PostIndex) {
             if (!access.index.valid() && access.decomposed) {
                 set_writeback_offset(access, access.displacement);
