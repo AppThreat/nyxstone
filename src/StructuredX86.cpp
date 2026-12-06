@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <string>
 
 namespace nyxstone::structured {
 
@@ -194,9 +195,72 @@ namespace {
         return mode == 32 ? 16 : 32;
     }
 
+    // Whether the operand size is 16 bits outside 64-bit mode: in 16-bit mode without an operand-size prefix (0x66), in
+    // 32-bit mode with one (Intel SDM Vol. 1, 3.3.1).
+    bool operand_size_is_16(const Context& ctx, const StructuredInstruction& out)
+    {
+        if (ctx.triple.getArch() == llvm::Triple::x86_64) {
+            return false;
+        }
+        const bool mode16 = ctx.triple.getEnvironment() == llvm::Triple::CODE16 || ctx.sti.checkFeatures("+16bit-mode");
+        bool prefix = false;
+        for (const uint8_t byte : out.bytes) {
+            const bool legacy = byte == 0xF0 || byte == 0xF2 || byte == 0xF3 || byte == 0x2E || byte == 0x36
+                || byte == 0x3E || byte == 0x26 || byte == 0x64 || byte == 0x65 || byte == 0x66 || byte == 0x67;
+            if (!legacy) {
+                break;
+            }
+            prefix = prefix || byte == 0x66;
+        }
+        return mode16 != prefix;
+    }
+
     uint64_t truncate_address(uint64_t address, unsigned bits)
     {
         return bits >= 64 ? address : address & ((uint64_t { 1 } << bits) - 1);
+    }
+
+    // The segment register that a segment-override prefix names, 0 when the instruction has none.
+    unsigned segment_override(Context& ctx, const StructuredInstruction& out)
+    {
+        unsigned segment = 0;
+        for (const uint8_t byte : out.bytes) {
+            switch (byte) {
+            case 0x2E:
+                segment = ctx.regs.find("CS");
+                break;
+            case 0x36:
+                segment = ctx.regs.find("SS");
+                break;
+            case 0x3E:
+                segment = ctx.regs.find("DS");
+                break;
+            case 0x26:
+                segment = ctx.regs.find("ES");
+                break;
+            case 0x64:
+                segment = ctx.regs.find("FS");
+                break;
+            case 0x65:
+                segment = ctx.regs.find("GS");
+                break;
+            case 0xF0:
+            case 0xF2:
+            case 0xF3:
+            case 0x66:
+            case 0x67:
+                break;
+            default:
+                // A REX prefix that does not come right before the opcode is ignored, and the legacy prefixes
+                // around it still apply (Intel SDM Vol. 2, 2.2.1, REX prefixes). Outside 64-bit mode 0x40 to 0x4F
+                // are the opcodes of `inc` and `dec`.
+                if (byte >= 0x40 && byte <= 0x4F && ctx.triple.getArch() == llvm::Triple::x86_64) {
+                    break;
+                }
+                return segment;
+            }
+        }
+        return segment;
     }
 
     unsigned stack_pointer(Context& ctx)
@@ -238,6 +302,114 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             add_register(out.regs_written, ctx.regs.get(ctx.reg_id(0)), false);
         }
         note_target_code(out, "x87_top");
+    }
+
+    // The x87 compares examine ST(0), and the two-operand-pop forms ST(1) as well (Intel SDM, FCOM, FUCOM, FTST,
+    // FXAM). LLVM's tables list the operand register of `fcom st(i)` and leave the stack top out, and give `ftst`
+    // and `fxam` no register at all. None of them writes a stack register: the result goes to the status word.
+    if (starts_with_any(name, { "COM_F", "COMP_F", "UCOM_F", "FCOM", "FICOM", "TST_F", "XAM_F" })) {
+        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("ST0")), true);
+        if (name_in(name, { "FCOMPP", "UCOM_FPPr" })) {
+            add_register(out.regs_read, ctx.regs.get(ctx.regs.find("ST1")), true);
+        }
+        note_target_code(out, "x87_top");
+    }
+
+    // `fst st(i)` and `fstp st(i)` copy ST(0) to ST(i), and the second pops the stack (Intel SDM, FST, FSTP). LLVM's
+    // tables list ST(i) as a source and leave ST(0) out. The pop is not reported, as for `faddp`.
+    if (name_in(name, { "ST_Frr", "ST_FPrr" }) && ctx.is_reg(0)) {
+        const RegisterRef& destination = ctx.regs.get(ctx.reg_id(0));
+        const RegisterRef& top = ctx.regs.get(ctx.regs.find("ST0"));
+        out.operands[0].is_def = true;
+        out.operands[0].is_use = destination == top;
+        if (!(destination == top)) {
+            out.regs_read.erase(
+                std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                    [&](const RegisterAccess& entry) { return entry.reg == destination && !entry.implicit; }),
+                out.regs_read.end());
+        }
+        add_register(out.regs_written, destination, false);
+        add_register(out.regs_read, top, true);
+        note_target_code(out, "x87_top");
+    }
+
+    // `fcmovcc st, st(i)` copies ST(i) to ST(0) if the condition holds on EFLAGS (CF, ZF or PF), so it reads ST(i),
+    // ST(0), which stays as it was otherwise, and the flags, and writes ST(0) (Intel SDM, FCMOVcc).
+    if (name.starts_with("CMOV") && name.ends_with("_F")) {
+        const RegisterRef& top = ctx.regs.get(ctx.regs.find("ST0"));
+        add_register(out.regs_read, top, true);
+        add_register(out.regs_written, top, true);
+        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("EFLAGS")), true);
+        note_target_code(out, "x87_top");
+    }
+
+    // `arpl r/m16, r16` reads and may write the destination and sets ZF (Intel SDM, ARPL).
+    if (name.starts_with("ARPL")) {
+        if (ctx.is_reg(0)) {
+            add_register(out.regs_read, ctx.regs.get(ctx.reg_id(0)), false);
+        }
+        add_register(out.regs_written, ctx.regs.get(ctx.regs.find("EFLAGS")), true);
+    }
+
+    // `cmpxchg r/m, r` compares AL, AX, EAX or RAX with the destination, so a register destination is read as well as
+    // written (Intel SDM, CMPXCHG).
+    if (name.starts_with("CMPXCHG") && !name.starts_with("CMPXCHG8B") && !name.starts_with("CMPXCHG16B")
+        && name.ends_with("rr") && ctx.is_reg(0)) {
+        add_register(out.regs_read, ctx.regs.get(ctx.reg_id(0)), false);
+        out.operands[0].is_use = true;
+    }
+
+    // `bound r, m` reads the register and compares it with the bounds in memory; it writes nothing but raises #BR
+    // (Intel SDM, BOUND).
+    if (name.starts_with("BOUNDS") && ctx.is_reg(0)) {
+        const RegisterRef& checked = ctx.regs.get(ctx.reg_id(0));
+        out.regs_written.erase(std::remove_if(out.regs_written.begin(), out.regs_written.end(),
+                                   [&](const RegisterAccess& entry) { return entry.reg == checked; }),
+            out.regs_written.end());
+        add_register(out.regs_read, checked, false);
+        out.operands[0].is_def = false;
+        out.operands[0].is_use = true;
+    }
+
+    // `sysret` returns from a system call: it loads RIP from RCX and RFLAGS from R11 and sets CS and SS from
+    // IA32_STAR for user code (Intel SDM, SYSRET). The header's kinds have no privilege-level return, and Return is the
+    // closest: control goes back to the instruction after the `syscall`, as it does for `ret` and `iret`.
+    if (name_in(name, { "SYSRET", "SYSRET64", "SYSRETL", "SYSRETQ" })) {
+        out.is_return = true;
+        out.is_indirect_branch = false;
+        note_target_code(out, "flag:return");
+        for (const char* source : { "RCX", "R11" }) {
+            add_register(out.regs_read, ctx.regs.get(ctx.regs.find(source)), true);
+        }
+        for (const char* target : { "RIP", "EFLAGS", "CS", "SS" }) {
+            add_register(out.regs_written, ctx.regs.get(ctx.regs.find(target)), true);
+        }
+    }
+
+    // `push fs` reads a segment register and `pop fs` writes one (Intel SDM, PUSH, POP). The name carries the register
+    // after the mnemonic: PUSHFS64, POPGS32, PUSHES16.
+    if (starts_with_any(name, { "PUSH", "POP" })) {
+        const llvm::StringRef rest = name.drop_front(name.starts_with("PUSH") ? 4 : 3);
+        for (const char* segment : { "CS", "DS", "ES", "FS", "GS", "SS" }) {
+            if (rest.starts_with(segment)
+                && rest.drop_front(2).find_first_not_of("0123456789") == llvm::StringRef::npos) {
+                add_register(name.starts_with("PUSH") ? out.regs_read : out.regs_written,
+                    ctx.regs.get(ctx.regs.find(segment)), true);
+            }
+        }
+    }
+
+    // `emms` marks the x87 stack empty by setting the tag word to all ones (Intel SDM, EMMS). It changes no value in
+    // the MMX or x87 registers, which LLVM's descriptor lists as definitions to keep later instructions ordered.
+    if (name_in(name, { "MMX_EMMS", "MMX_FEMMS" })) {
+        for (const char* group : { "MM", "ST" }) {
+            for (int number = 0; number < 8; ++number) {
+                const unsigned id = ctx.regs.find(group + std::to_string(number));
+                remove_implicit_register(out.regs_written, id);
+                remove_implicit_register(out.regs_read, id);
+            }
+        }
+        note_target_code(out, "emms");
     }
 
     // `enter size, level` pushes the frame pointer, points it at the new frame and reserves `size` bytes below it
@@ -286,7 +458,7 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             MemoryAccess access;
             access.direction = flag_direction;
             // These read or write the explicit operand, and the stack through the implicit one below.
-            if (starts_with_any(name, { "PUSH", "CALL", "JMP", "LJMP", "LCALL" })) {
+            if (starts_with_any(name, { "PUSH", "CALL", "JMP", "LJMP", "LCALL", "FARJMP", "FARCALL" })) {
                 access.direction = AccessDirection::Read;
             } else if (name.starts_with("POP")) {
                 access.direction = AccessDirection::Write;
@@ -303,7 +475,17 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             access.first_operand = static_cast<int32_t>(index);
             access.operand_count = ADDRESS_OPERANDS;
             access.decomposed = true;
-            if (access.direction != AccessDirection::None) {
+            if (starts_with_any(name, { "FARJMP", "FARCALL" })) {
+                // A far pointer is an offset of the operand size and a 16-bit selector (Intel SDM, CALL and JMP:
+                // m16:16, m16:32, m16:64), and the printer writes no size keyword for it.
+                access.width_bytes = operand_size_from_name(name, pointer_size) + 2;
+                access.width_source = "opcode";
+            } else if (name.starts_with("BOUNDS")) {
+                // `bound` reads the lower and the upper bound, one operand-size word each (Intel SDM, BOUND).
+                access.direction = AccessDirection::Read;
+                access.width_bytes = operand_size_from_name(name, pointer_size) * 2;
+                access.width_source = "opcode";
+            } else if (access.direction != AccessDirection::None) {
                 access.width_bytes = width_from_printed_text(ctx.text);
                 access.width_source = access.width_bytes != 0 ? "printer" : "";
             }
@@ -420,8 +602,50 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         handled = true;
     }
 
+    // `xlatb` loads AL from the byte at [rBX + zero-extended AL] (Intel SDM, XLAT). The base follows the address size.
+    if (name == "XLAT") {
+        const unsigned bits = address_bits(ctx, out);
+        const unsigned base = ctx.regs.find(bits == 64 ? "RBX" : bits == 32 ? "EBX" : "BX");
+        const unsigned al = ctx.regs.find("AL");
+        for (const char* wrong : { "BX", "EBX", "RBX" }) {
+            remove_implicit_register(out.regs_read, ctx.regs.find(wrong));
+        }
+        add_register(out.regs_read, ctx.regs.get(base), true);
+        MemoryAccess access = implicit_access(ctx, AccessDirection::Read, base, 0, 1);
+        access.index = ctx.regs.get(al);
+        access.index_extend = "uxtb";
+        access.segment = ctx.regs.get(segment_override(ctx, out));
+        out.memory.push_back(std::move(access));
+        note_target_code(out, "xlat");
+        handled = true;
+    }
+
+    // `pusha` stores the eight registers below the stack pointer and `popa` loads them from it (Intel SDM, PUSHA and
+    // POPA): 32 bytes with 32-bit registers, 16 with 16-bit ones. LLVM lists the 32-bit registers for both.
+    if (name_in(name, { "PUSHA16", "PUSHA32", "POPA16", "POPA32" })) {
+        const bool words = name.ends_with("16");
+        const uint32_t width = words ? 16 : 32;
+        if (words) {
+            for (const char* wide : { "EAX", "ECX", "EDX", "EBX", "EBP", "ESI", "EDI" }) {
+                const unsigned id = ctx.regs.find(wide);
+                remove_implicit_register(out.regs_read, id);
+                remove_implicit_register(out.regs_written, id);
+            }
+            const bool pushes_all = name.starts_with("PUSHA");
+            for (const char* narrow : { "AX", "CX", "DX", "BX", "BP", "SI", "DI" }) {
+                add_register(pushes_all ? out.regs_read : out.regs_written, ctx.regs.get(ctx.regs.find(narrow)), true);
+            }
+        }
+        const unsigned sp = stack_pointer(ctx);
+        out.memory.push_back(name.starts_with("PUSHA")
+                ? implicit_access(ctx, AccessDirection::Write, sp, -static_cast<int64_t>(width), width)
+                : implicit_access(ctx, AccessDirection::Read, sp, 0, width));
+        note_target_code(out, "pusha");
+        handled = true;
+    }
+
     // Stack instructions: the access goes through the stack pointer.
-    const bool pushes = starts_with_any(name, { "PUSH", "CALL", "LCALL" }) && !name.starts_with("PUSHA");
+    const bool pushes = starts_with_any(name, { "PUSH", "CALL", "LCALL", "FARCALL" }) && !name.starts_with("PUSHA");
     const bool pops = (name.starts_with("POP") && !name.starts_with("POPA") && !name.starts_with("POPCNT"))
         || name.starts_with("RET") || name.starts_with("LRET") || name.starts_with("IRET");
     if (pushes || pops) {
@@ -431,13 +655,20 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             // stack segment. Outside 64-bit mode this is the return to the same privilege level: one to an outer level
             // pops the stack pointer and segment too, which the instruction alone does not tell.
             width *= name == "IRET64" || pointer_size == 8 ? 5 : 3;
-        } else if (name.starts_with("LCALL") || name.starts_with("LRET")) {
+        } else if (starts_with_any(name, { "LCALL", "FARCALL", "LRET" })) {
             width *= 2; // the far forms move an offset and a selector
         }
         const unsigned sp = stack_pointer(ctx);
         // LLVM's tables give `call` a use of the stack pointer and `ret` none, and neither a definition. Both change
         // it.
         const RegisterRef& sp_ref = ctx.regs.get(sp);
+        // LLVM's far-call descriptor lists ESP whatever the mode.
+        for (const char* other : { "SP", "ESP", "RSP" }) {
+            if (ctx.regs.find(other) != sp) {
+                remove_implicit_register(out.regs_read, ctx.regs.find(other));
+                remove_implicit_register(out.regs_written, ctx.regs.find(other));
+            }
+        }
         bool sp_read = false;
         bool sp_written = false;
         for (const RegisterAccess& access : out.regs_read) {
@@ -462,6 +693,29 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         const unsigned frame = ctx.regs.find(pointer_size == 8 ? "RBP" : "EBP");
         out.memory.push_back(implicit_access(ctx, AccessDirection::Read, frame, 0, pointer_size));
         handled = true;
+    }
+
+    // A near branch with a 16-bit operand size outside 64-bit mode (a rel16 form, or a rel8 form with the effective
+    // operand size of 16) wraps the new instruction pointer at 16 bits: IP <- (IP + rel) AND 0xFFFF (Intel SDM, CALL,
+    // JMP and Jcc, operand size 16).
+    if (ctx.triple.getArch() != llvm::Triple::x86_64 && out.has_branch_target
+        && (name_in(name, { "CALLpcrel16", "JMP_2", "JCC_2" })
+            || (name_in(name, { "JMP_1", "JCC_1" }) && operand_size_is_16(ctx, out)))) {
+        out.branch_target &= 0xffff;
+        for (StructuredOperand& operand : out.operands) {
+            if (operand.has_target) {
+                operand.target = out.branch_target;
+            }
+        }
+        note_target_code(out, "pc_relative_target");
+    }
+
+    // `cwd`, `cdq` and `cqo` copy the sign of the accumulator into DX, EDX or RDX and leave the accumulator as it is
+    // (Intel SDM, CWD/CDQ/CQO); LLVM lists the accumulator among their definitions.
+    if (name_in(name, { "CWD", "CDQ", "CQO" })) {
+        const char* const accumulator = name == "CWD" ? "AX" : name == "CDQ" ? "EAX" : "RAX";
+        remove_implicit_register(out.regs_written, ctx.regs.find(accumulator));
+        note_target_code(out, "sign_extension_pair");
     }
 
     // Fences and system instructions are flagged as loads and stores to keep them in order, and touch no address.

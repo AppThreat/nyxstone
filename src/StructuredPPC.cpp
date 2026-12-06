@@ -24,20 +24,25 @@ namespace {
     {
         static const std::unordered_map<std::string, uint32_t> TABLE = { // D and DS forms
             { "LBZ", 1 }, { "LHZ", 2 }, { "LHA", 2 }, { "LWZ", 4 }, { "LWA", 4 }, { "LD", 8 }, { "LQ", 16 },
-            { "LFS", 4 }, { "LFD", 8 }, { "LXV", 16 }, { "LXSD", 8 }, { "LXSSP", 4 }, { "STB", 1 }, { "STH", 2 },
-            { "STW", 4 }, { "STD", 8 }, { "STQ", 16 }, { "STFS", 4 }, { "STFD", 8 }, { "STXV", 16 }, { "STXSD", 8 },
-            { "STXSSP", 4 },
+            { "LFS", 4 }, { "LFD", 8 }, { "LXV", 16 }, { "LXVP", 32 }, { "LXSD", 8 }, { "LXSSP", 4 }, { "STB", 1 },
+            { "STH", 2 }, { "STW", 4 }, { "STD", 8 }, { "STQ", 16 }, { "STFS", 4 }, { "STFD", 8 }, { "STXV", 16 },
+            { "STXVP", 32 }, { "STXSD", 8 }, { "STXSSP", 4 },
             // X forms
             { "LBZX", 1 }, { "LHZX", 2 }, { "LHAX", 2 }, { "LWZX", 4 }, { "LWAX", 4 }, { "LDX", 8 }, { "LFSX", 4 },
             { "LFDX", 8 }, { "LXSDX", 8 }, { "LXSSPX", 4 }, { "LXVX", 16 }, { "LXVD2X", 16 }, { "LXVW4X", 16 },
             { "LXVH8X", 16 }, { "LXVB16X", 16 }, { "LXVDSX", 8 }, { "LVX", 16 }, { "LVXL", 16 }, { "LVEBX", 1 },
             { "LVEHX", 2 }, { "LVEWX", 4 }, { "LDBRX", 8 }, { "LWBRX", 4 }, { "LHBRX", 2 }, { "LDARX", 8 },
-            { "LWARX", 4 }, { "LHARX", 2 }, { "LBARX", 1 }, { "LFIWAX", 4 }, { "LFIWZX", 4 }, { "STBX", 1 },
-            { "STHX", 2 }, { "STWX", 4 }, { "STDX", 8 }, { "STFSX", 4 }, { "STFDX", 8 }, { "STXSDX", 8 },
+            { "LWARX", 4 }, { "LHARX", 2 }, { "LBARX", 1 }, { "LQARX", 16 }, { "LFIWAX", 4 }, { "LFIWZX", 4 },
+            { "STBX", 1 }, { "STHX", 2 }, { "STWX", 4 }, { "STDX", 8 }, { "STFSX", 4 }, { "STFDX", 8 }, { "STXSDX", 8 },
             { "STXSSPX", 4 }, { "STXVX", 16 }, { "STXVD2X", 16 }, { "STXVW4X", 16 }, { "STXVH8X", 16 },
             { "STXVB16X", 16 }, { "STVX", 16 }, { "STVXL", 16 }, { "STVEBX", 1 }, { "STVEHX", 2 }, { "STVEWX", 4 },
             { "STDBRX", 8 }, { "STWBRX", 4 }, { "STHBRX", 2 }, { "STDCX", 8 }, { "STWCX", 4 }, { "STHCX", 2 },
             { "STBCX", 1 }, { "STFIWX", 4 },
+            // VSX scalar integer loads and stores (Power ISA 2.07 and 3.0, Load VSX Scalar Integer Word Algebraic
+            // Indexed and its relatives) and the POWER10 element forms
+            { "LXSIWZX", 4 }, { "LXSIWAX", 4 }, { "STXSIWX", 4 }, { "LXSIBZX", 1 }, { "LXSIHZX", 2 }, { "STXSIBX", 1 },
+            { "STXSIHX", 2 }, { "LXVRBX", 1 }, { "LXVRHX", 2 }, { "LXVRWX", 4 }, { "LXVRDX", 8 }, { "STXVRBX", 1 },
+            { "STXVRHX", 2 }, { "STXVRWX", 4 }, { "STXVRDX", 8 },
             // update X forms that are not the plain name plus `UX`
             { "LBZUX", 1 }, { "LHZUX", 2 }, { "LHAUX", 2 }, { "LWZUX", 4 }, { "LWAUX", 4 }, { "LDUX", 8 },
             { "LFSUX", 4 }, { "LFDUX", 8 }, { "STBUX", 1 }, { "STHUX", 2 }, { "STWUX", 4 }, { "STDUX", 8 },
@@ -86,12 +91,47 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "flag:syscall");
     }
 
+    // The absolute branches `ba`, `bla`, `bdnza` and the conditional absolute forms (`bca`, `bta`) go to the address
+    // LI or BD shifted left by two and sign-extended (Power ISA, Branch Instructions, AA = 1). LLVM has no target for
+    // them, so they look like indirect branches. The operand is that field, and it is the last one.
+    if ((out.is_branch || out.is_call) && !out.has_branch_target && ctx.inst.getNumOperands() > 0) {
+        llvm::StringRef bare = ctx.name;
+        if (bare.ends_with("m") || bare.ends_with("p")) {
+            bare = bare.drop_back();
+        }
+        const unsigned last = ctx.inst.getNumOperands() - 1;
+        if (bare.ends_with("A") && ctx.is_imm(last)) {
+            uint64_t target = static_cast<uint64_t>(ctx.imm(last) * 4);
+            if (!ctx.triple.isArch64Bit()) {
+                target &= 0xffffffffU;
+            }
+            out.has_branch_target = true;
+            out.branch_target = target;
+            out.is_indirect_branch = false;
+            out.operands[last].has_target = true;
+            out.operands[last].target = target;
+            note_target_code(out, "absolute_target");
+        }
+    }
+
     if (!out.may_load && !out.may_store) {
         return;
     }
 
     MemoryAccess access;
     access.direction = direction_from_flags(ctx.desc);
+    // A store-conditional stores only if the reservation still holds and does not read memory (Power ISA Book II,
+    // Store Word Conditional Indexed); LLVM flags it as both a load and a store.
+    if (ctx.name.starts_with("STBCX") || ctx.name.starts_with("STHCX") || ctx.name.starts_with("STWCX")
+        || ctx.name.starts_with("STDCX")) {
+        access.direction = AccessDirection::Write;
+    }
+    // A load-and-reserve loads and sets a reservation, it does not write memory (Power ISA Book II, Load Word And
+    // Reserve Indexed); LLVM flags it as both a load and a store.
+    if (ctx.name.starts_with("LBARX") || ctx.name.starts_with("LHARX") || ctx.name.starts_with("LWARX")
+        || ctx.name.starts_with("LDARX") || ctx.name.starts_with("LQARX")) {
+        access.direction = AccessDirection::Read;
+    }
     const Resolved resolved = resolve(ctx.name);
     if (resolved.width != 0) {
         access.width_bytes = resolved.width;

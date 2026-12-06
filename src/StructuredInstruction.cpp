@@ -37,7 +37,57 @@ namespace {
         }
         list.push_back(RegisterAccess { reg, implicit, clears_upper });
     }
+
+    // The registers that the printed operand list names as operands of their own, lowercase. A register inside a
+    // memory operand (`[rdi]`, `(r3)`) is not one of them, because the printer writes it as part of an address and the
+    // instruction's own use of the register (the update of a stack pointer, the string instructions' index registers)
+    // is not written. A register list (`{r0, r1}`) is split into its registers.
+    std::vector<std::string> printed_operand_registers(llvm::StringRef text)
+    {
+        std::vector<std::string> names;
+        text = text.trim();
+        // The mnemonic and any prefix belong to the first operand's segment, whose last word is the operand.
+        std::string segment;
+        int depth = 0;
+        const auto flush = [&]() {
+            llvm::StringRef word = llvm::StringRef(segment).trim();
+            const size_t space = word.find_last_of(" \t");
+            if (space != llvm::StringRef::npos) {
+                word = word.substr(space + 1);
+            }
+            word = word.trim("{}!^ \t");
+            if (!word.empty() && word.find_first_of("[]()") == llvm::StringRef::npos) {
+                names.push_back(word.lower());
+            }
+            segment.clear();
+        };
+        for (const char c : text) {
+            if (c == '[' || c == '(') {
+                ++depth;
+            } else if (c == ']' || c == ')') {
+                depth = std::max(0, depth - 1);
+            }
+            if (c == ',' && depth == 0) {
+                flush();
+            } else {
+                segment.push_back(c);
+            }
+        }
+        flush();
+        return names;
+    }
 } // namespace
+
+uint64_t vfp_expand_immediate(uint64_t imm8, unsigned exponent_bits, unsigned fraction_bits)
+{
+    const uint64_t sign = (imm8 >> 7) & 1;
+    const bool b6 = ((imm8 >> 6) & 1) != 0;
+    const unsigned middle_bits = exponent_bits - 3;
+    const uint64_t exponent = ((b6 ? 0 : uint64_t { 1 }) << (exponent_bits - 1))
+        | ((b6 ? (uint64_t { 1 } << middle_bits) - 1 : 0) << 2) | ((imm8 >> 4) & 3);
+    const uint64_t fraction = (imm8 & 0xf) << (fraction_bits - 4);
+    return (sign << (exponent_bits + fraction_bits)) | (exponent << fraction_bits) | fraction;
+}
 
 // Register tuples (`X0_X1`, `R0_R1`, `D0_D1`, `LR_XZR`, `X10_PD`, PPC register pairs) are super-registers in LLVM's
 // tables but not registers that code names, so the family search skips them. A tuple's name joins the names of two
@@ -449,6 +499,28 @@ StructuredInstruction StructuredBuilder::build(
         break;
     default:
         break;
+    }
+
+    // A register that the instruction printer writes as an operand (`add al, 5`, `in al, dx`, `shl ecx, cl`) is an
+    // explicit operand of the text, though LLVM lists it among the implicit uses and definitions of the opcode, unless
+    // it is also an operand of the MCInst.
+    {
+        const std::vector<std::string> printed = printed_operand_registers(text);
+        for (std::vector<RegisterAccess>* list : { &out.regs_read, &out.regs_written }) {
+            for (RegisterAccess& entry : *list) {
+                // A register that is an operand of the MCInst is the instruction's own operand: `blx lr` names its
+                // target, and the link register that it writes stays implicit.
+                const bool is_operand
+                    = std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
+                          return operand.kind == OperandKind::Register && operand.reg == entry.reg;
+                      });
+                if (entry.implicit && !is_operand
+                    && std::find(printed.begin(), printed.end(), llvm::StringRef(entry.reg.asm_name).lower())
+                        != printed.end()) {
+                    entry.implicit = false;
+                }
+            }
+        }
     }
 
     if (!out.memory.empty()) {

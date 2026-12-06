@@ -578,10 +578,9 @@ def test_ppc_indexed_and_zero_base_forms():
     assert shape(access(ldx)) == ("Read", "r5", "r3", 1, 0, 8, "None_")
     # cpp__cwe362_concurrency.so at 0x845fc: stdcx. 4, 0, 3 (RA = 0 means no base register)
     (stdcx,) = decode(triple, "", 0x845FC, "ad19807c")
-    # The access follows LLVM's descriptor flags: the store conditional is
-    # modelled as a load and a store (read-modify-write), the way AArch64's
-    # `stxr` is modelled.
-    assert shape(access(stdcx)) == ("ReadWrite", None, "r3", 1, 0, 8, "None_")
+    # A store conditional stores if the reservation holds and reads no memory (Power ISA Book II, Store Doubleword
+    # Conditional Indexed), although LLVM flags it as a load and a store.
+    assert shape(access(stdcx)) == ("Write", None, "r3", 1, 0, 8, "None_")
 
 
 def test_ppc_control_flow():
@@ -886,19 +885,394 @@ def test_x86_64_bit_writes_keep_clears_upper():
     assert mov.regs_written[0].clears_upper is True
 
 
+# ------------------------------------------------------------------------------------------------------------
+# Fixes after the blint review of 0.3.1 (blint issue 358). The bytes are the review's. Each expected value is
+# from the architecture manual or the LLVM target description named in the comment, or from llvm-objdump 23.
 
-if __name__ == "__main__":
-    failures = 0
-    for name, function in sorted(globals().items()):
-        if name.startswith("test_") and callable(function):
-            try:
-                function()
-            except Exception as error:  # noqa: BLE001
-                failures += 1
-                print("FAIL", name, repr(error))
-            else:
-                print("ok  ", name)
-    raise SystemExit(1 if failures else 0)
+
+def kinds(insn):
+    return insn.kind.name
+
+
+def test_mips_jalr_with_rd_zero_is_a_jump_that_writes_nothing():
+    # MIPS32 manual, JALR: "rd = 0" gives GPR[rd] <- return_addr with $zero discarding it, so the instruction is
+    # `jr rs` and writes no register; on release 6 `jr` is this encoding. Bytes are jalr $zero, $25 and
+    # jalr $zero, $ra, little endian; llvm-objdump prints `jr $25` and `jr $ra`.
+    (jump,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "09002003")
+    assert jump.assembly == "jr $25"
+    assert jump.kind == InstructionKind.IndirectBranch
+    assert not jump.is_call
+    assert regs(jump.regs_read) == {"$25"}
+    assert regs(jump.regs_written) == set()
+    (ret,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "0900e003")
+    assert ret.kind == InstructionKind.Return
+    assert not ret.is_call
+    assert regs(ret.regs_written) == set()
+
+
+def test_mips_jalr_with_another_rd_writes_that_register_only():
+    # MIPS32 manual, JALR: GPR[rd] <- return_addr. `jalr $4, $25` writes $4 and not $ra.
+    (call,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "09202003")
+    assert call.assembly == "jalr $4, $25"
+    assert call.kind == InstructionKind.IndirectCall
+    assert regs(call.regs_written) == {"$4"}
+    assert all(not entry.implicit for entry in call.regs_written)
+    # `jalr $25` is jalr $ra, $25.
+    (plain,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "09f82003")
+    assert regs(plain.regs_written) == {"$ra"}
+
+
+def test_mips_dins_reads_rt_like_ins():
+    # MIPS64 manual, DINS: GPR[rt] <- GPR[rt] with the field replaced, so rt is read. Bytes: dins $2, $3, 4, 8, and
+    # the same word with the INS function code (ins $2, $3, 4, 8) for comparison.
+    (dins,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0759627c")
+    assert dins.assembly == "dins $2, $3, 4, 8"
+    assert regs(dins.regs_read) == {"$2", "$3"}
+    (ins,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0459627c")
+    assert regs(ins.regs_read) == {"$2", "$3"}
+
+
+def test_mips_rdhwr_names_the_hardware_register():
+    # MIPS32 manual, RDHWR: rd names a hardware register, not a general register. LLVM's MipsRegisterInfo.td has
+    # HWR29 for `rdhwr $3, $29`, and it is the register that the instruction reads.
+    (rdhwr,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "3be8037c")
+    (hwr,) = [entry for entry in rdhwr.regs_read]
+    assert hwr.reg.name == "HWR29"
+    assert regs(rdhwr.regs_written) == {"$3"}
+
+
+def test_mips_indexed_double_loads_and_stores_are_decomposed():
+    # MIPS64 manual, LDXC1 and SDXC1: the address is GPR[base] + GPR[index], and 8 bytes move. Bytes: ldxc1 $f0,
+    # $5($6) and sdxc1 $f0, $5($6), the same layout as the word forms lwxc1 and swxc1.
+    (ldxc1,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0100c54c")
+    assert ldxc1.memory_incomplete is False
+    assert shape(access(ldxc1)) == ("Read", "$6", "$5", 1, 0, 8, "None_")
+    (sdxc1,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0900c54c")
+    assert sdxc1.memory_incomplete is False
+    assert shape(access(sdxc1)) == ("Write", "$6", "$5", 1, 0, 8, "None_")
+
+
+def test_x86_far_call_pushes_the_return_address_and_writes_sp():
+    # Intel SDM, CALL, far call through m16:32: the offset and the selector are read from memory (6 bytes with a
+    # 32-bit operand), and CS and EIP are pushed, 4 bytes each. The call changes ESP. Bytes `ff 5c 74 5a`: modrm /3.
+    (call,) = decode("i386-linux-gnu", "", 0x1000, "ff5c745a")
+    assert call.opcode_name == "FARCALL32m"
+    assert shape(access(call, 0)) == ("Read", "esp", "esi", 2, 90, 6, "None_")
+    assert shape(access(call, 1)) == ("Write", "esp", None, 1, -8, 8, "None_")
+    assert "esp" in regs(call.regs_written)
+    (call64,) = decode("x86_64-linux-gnu", "", 0x1000, "ff5c745a")
+    assert shape(access(call64, 1)) == ("Write", "rsp", None, 1, -8, 8, "None_")
+    assert regs(call64.regs_written) == {"rsp"}
+    assert "esp" not in regs(call64.regs_read)
+
+
+def test_x86_near_indirect_call_through_sp_has_the_pushed_slot():
+    # Intel SDM, CALL, near indirect: the target is read from r/m, the return address is pushed (8 bytes in 64-bit
+    # mode, 4 in 32-bit mode) and RSP/ESP is written. Bytes: call qword ptr [rsp + 2*rsi + 90] (ff /2) and
+    # call dword ptr [esp].
+    (call,) = decode("x86_64-linux-gnu", "", 0x1000, "ff54745a")
+    assert shape(access(call, 0)) == ("Read", "rsp", "rsi", 2, 90, 8, "None_")
+    assert shape(access(call, 1)) == ("Write", "rsp", None, 1, -8, 8, "None_")
+    assert "rsp" in regs(call.regs_written)
+    (call32,) = decode("i386-linux-gnu", "", 0x1000, "ff1424")
+    assert shape(access(call32, 1)) == ("Write", "esp", None, 1, -4, 4, "None_")
+    assert "esp" in regs(call32.regs_written)
+
+
+def test_x86_call_rel16_wraps_the_target_at_16_bits():
+    # Intel SDM, CALL, near relative with a 16-bit operand: IP <- (IP + rel16) AND 0xFFFF. Bytes `66 e8 00 00` at
+    # 0x10000: the next instruction is 0x10004, and the target is 0x0004. The return slot is 2 bytes.
+    (call,) = decode("i386-linux-gnu", "", 0x10000, "66e80000")
+    assert call.has_branch_target and call.branch_target == 0x4
+    assert call.operands[0].target == 0x4
+    assert shape(access(call)) == ("Write", "esp", None, 1, -2, 2, "None_")
+    # JMP rel16 (66 e9 fc ff = -4) at 0x10000 goes to (0x10004 - 4) AND 0xFFFF = 0.
+    (jmp,) = decode("i386-linux-gnu", "", 0x10000, "66e9fcff")
+    assert jmp.branch_target == 0x0
+    # The 32-bit form keeps all bits.
+    (near,) = decode("i386-linux-gnu", "", 0x10000, "e800000000")
+    assert near.branch_target == 0x10005
+
+
+def test_x86_bound_reads_both_bounds():
+    # Intel SDM, BOUND: the lower and the upper bound are read, one operand-size word each: 8 bytes, 4 with the 0x66
+    # prefix. Bytes: bound eax, [edi + 10] and bound ax, [edi + 10].
+    (bound,) = decode("i386-linux-gnu", "", 0x1000, "62470a")
+    assert shape(access(bound)) == ("Read", "edi", None, 1, 10, 8, "None_")
+    (bound16,) = decode("i386-linux-gnu", "", 0x1000, "6662470a")
+    assert shape(access(bound16)) == ("Read", "edi", None, 1, 10, 4, "None_")
+
+
+def test_x87_compares_read_st0_and_write_no_stack_register():
+    # Intel SDM: FCOM, FCOMP, FUCOM, FUCOMP compare ST(0) with the operand, FCOMPP and FUCOMPP compare ST(0) with
+    # ST(1), FTST compares ST(0) with 0.0 and FXAM examines ST(0). The condition codes go to the status word.
+    # Bytes: fcom st(1), fcomp st(1), fucom st(1), fcompp, fucompp, ftst, fxam.
+    for hex_bytes in ("d8d1", "d8d9", "dde1", "dde9"):
+        (compare,) = decode("i386-linux-gnu", "", 0x1000, hex_bytes)
+        assert {"st", "st(1)"} <= regs(compare.regs_read), compare.assembly
+        assert "st" not in regs(compare.regs_written), compare.assembly
+        assert "st(1)" not in regs(compare.regs_written), compare.assembly
+    for hex_bytes in ("ded9", "dae9"):
+        (compare,) = decode("i386-linux-gnu", "", 0x1000, hex_bytes)
+        assert {"st", "st(1)"} <= regs(compare.regs_read), compare.assembly
+    for hex_bytes in ("d9e4", "d9e5"):
+        (test,) = decode("i386-linux-gnu", "", 0x1000, hex_bytes)
+        assert "st" in regs(test.regs_read), test.assembly
+        assert "st" not in regs(test.regs_written), test.assembly
+    # The memory forms read ST(0) as well (fcom dword ptr [eax]).
+    (fcom,) = decode("i386-linux-gnu", "", 0x1000, "d810")
+    assert "st" in regs(fcom.regs_read)
+
+
+def test_x86_emms_writes_no_register_value():
+    # Intel SDM, EMMS: sets the x87 tag word to empty; the MMX and x87 data registers keep their values.
+    (emms,) = decode("x86_64-linux-gnu", "", 0x1000, "0f77")
+    assert regs(emms.regs_written) == set()
+
+
+def test_x86_xlatb_is_a_one_byte_read_through_rbx_and_al():
+    # Intel SDM, XLAT: AL <- [seg:(E)BX + ZeroExtend(AL)], one byte; the base is RBX in 64-bit mode, EBX in 32-bit
+    # mode, BX with the address-size prefix in 32-bit mode, and EBX with it in 64-bit mode. A segment override
+    # replaces DS.
+    cases = (
+        ("x86_64-linux-gnu", "d7", "rbx"),
+        ("x86_64-linux-gnu", "67d7", "ebx"),
+        ("i386-linux-gnu", "d7", "ebx"),
+        ("i386-linux-gnu", "67d7", "bx"),
+    )
+    for triple, hex_bytes, base in cases:
+        (xlat,) = decode(triple, "", 0x1000, hex_bytes)
+        assert xlat.memory_incomplete is False, hex_bytes
+        mem = access(xlat)
+        assert (mem.direction.name, mem.base.asm_name, mem.index.asm_name) == ("Read", base, "al"), hex_bytes
+        assert (mem.scale, mem.displacement, mem.width_bytes, mem.index_extend) == (1, 0, 1, "uxtb"), hex_bytes
+        assert mem.implicit and not mem.segment
+        assert base in regs(xlat.regs_read)
+        assert regs(xlat.regs_written) == {"al"}
+    (fs,) = decode("x86_64-linux-gnu", "", 0x1000, "64d7")
+    assert access(fs).segment.asm_name == "fs"
+
+
+def test_x86_pusha_and_popa_move_eight_registers_through_esp():
+    # Intel SDM, PUSHA and POPA: eight registers are stored below ESP or loaded from it, 32 bytes with 32-bit
+    # registers, 16 bytes with 16-bit ones (0x66 prefix). The stack pointer is ESP in 32-bit code in both cases.
+    (pusha,) = decode("i386-linux-gnu", "", 0x1000, "60")
+    assert pusha.memory_incomplete is False
+    assert shape(access(pusha)) == ("Write", "esp", None, 1, -32, 32, "None_")
+    (popa,) = decode("i386-linux-gnu", "", 0x1000, "61")
+    assert shape(access(popa)) == ("Read", "esp", None, 1, 0, 32, "None_")
+    (pushaw,) = decode("i386-linux-gnu", "", 0x1000, "6660")
+    assert shape(access(pushaw)) == ("Write", "esp", None, 1, -16, 16, "None_")
+    assert {"ax", "cx", "dx", "bx", "bp", "si", "di"} <= regs(pushaw.regs_read)
+    assert "eax" not in regs(pushaw.regs_read)
+    (popaw,) = decode("i386-linux-gnu", "", 0x1000, "6661")
+    assert shape(access(popaw)) == ("Read", "esp", None, 1, 0, 16, "None_")
+    assert {"ax", "cx", "dx", "bx", "bp", "si", "di"} <= regs(popaw.regs_written)
+
+
+def test_ppc_absolute_branches_are_direct_with_the_absolute_target():
+    # Power ISA 3.1, Book I, 2.4.1 Branch Instructions: with AA = 1 the target is EXTS(LI || 0b00) (b, bl) or
+    # EXTS(BD || 0b00) (bc), an absolute address. Bytes: ba 0x100, bla 0x100 and bta 2, 0x100 (bca 12, 2, 0x100) at
+    # 0x10000, little endian; the target does not depend on the address.
+    (ba,) = decode("powerpc64le-linux-gnu", "", 0x10000, "02010048")
+    assert ba.kind == InstructionKind.Branch
+    assert ba.has_branch_target and ba.branch_target == 0x100
+    assert not ba.is_indirect_branch
+    (bla,) = decode("powerpc64le-linux-gnu", "", 0x10000, "03010048")
+    assert bla.kind == InstructionKind.Call
+    assert bla.branch_target == 0x100
+    (bta,) = decode("powerpc64le-linux-gnu", "", 0x10000, "02018241")
+    assert bta.kind == InstructionKind.ConditionalBranch
+    assert bta.branch_target == 0x100
+    # LI = -1 gives the address -4, which is 0xfffffffc in 32-bit mode.
+    (low,) = decode("powerpc64le-linux-gnu", "", 0x10000, "feffff4b")
+    assert low.branch_target == 0xFFFFFFFFFFFFFFFC
+    (low32,) = decode("powerpcle-linux-gnu", "", 0x10000, "feffff4b")
+    assert low32.branch_target == 0xFFFFFFFC
+    # The relative form still resolves against the address: bl .+256.
+    (bl,) = decode("powerpc64le-linux-gnu", "", 0x10000, "01010048")
+    assert bl.branch_target == 0x10100
+
+
+def test_ppc_vsx_scalar_integer_indexed_accesses_are_decomposed():
+    # Power ISA 3.1, Book I, 7.6.1.1: lxsiwzx and lxsiwax load a word (4 bytes) from RA|0 + RB, and stxsiwx stores
+    # one. Bytes: lxsiwzx 3, 4, 5; lxsiwax 3, 4, 5; stxsiwx 3, 4, 5 (xo 12, 76, 140 of primary opcode 31).
+    for hex_bytes, direction in (("1828647c", "Read"), ("9828647c", "Read"), ("1829647c", "Write")):
+        (insn,) = decode("powerpc64le-linux-gnu", "", 0x1000, hex_bytes)
+        assert insn.memory_incomplete is False, insn.assembly
+        assert shape(access(insn)) == (direction, "r4", "r5", 1, 0, 4, "None_"), insn.assembly
+
+
+AARCH64_REVIEW_FEATURES = AARCH64_FEATURES + ",+mte,+fp8,+pauth"
+
+
+def test_aarch64_sysl_writes_xt():
+    # Arm ARM, SYSL: "Xt" is the destination of the system instruction's result. Bytes: sysl x5, #3, c7, c5, #1.
+    (sysl,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "25752bd5")
+    assert sysl.assembly == "sysl x5, #3, c7, c5, #1"
+    assert regs(sysl.regs_written) == {"x5"}
+    assert regs(sysl.regs_read) == set()
+    assert sysl.operands[0].is_def and not sysl.operands[0].is_use
+
+
+def test_aarch64_nzcv_moves_read_and_write_the_flags():
+    # Arm ARM, MRS: the system register is read into Xt; MSR (register) writes it from Xt. For NZCV the register is
+    # the condition flags. Bytes: mrs x0, NZCV and msr NZCV, x1. `msr DAIFClr, #2` writes PSTATE.DAIF only.
+    (mrs,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "00423bd5")
+    assert regs(mrs.regs_read) == {"nzcv"}
+    assert regs(mrs.regs_written) == {"x0"}
+    (msr,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "01421bd5")
+    assert regs(msr.regs_read) == {"x1"}
+    assert regs(msr.regs_written) == {"nzcv"}
+    (daif,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "ff4203d5")
+    assert regs(daif.regs_written) == set()
+
+
+def test_aarch64_fp8_conversions_touch_no_memory():
+    # Arm ARM, FCVTN (FP8): converts vector registers and reads FPMR; no memory is accessed. LLVM's tables carry a
+    # load flag on it, which the structured result must not turn into an access. Bytes: fcvtn v22.8b, v3.4s, v10.4s
+    # and fcvtn v15.8b, v15.4h, v1.4h.
+    for hex_bytes in ("76f40a0e", "eff5410e"):
+        (fcvtn,) = decode("aarch64-linux-gnu", AARCH64_REVIEW_FEATURES, 0x1000, hex_bytes)
+        assert fcvtn.memory == [], fcvtn.assembly
+        assert fcvtn.memory_incomplete is False, fcvtn.assembly
+
+
+def test_aarch64_prefetch_names_an_address_and_accesses_nothing():
+    # Arm ARM, PRFM (immediate, register, literal) and PRFUM: the address is computed and the prefetch hint cannot
+    # fault. Bytes: prfm pldl1keep, [x0, #8] (the immediate is scaled by 8), prfm pldl1keep, [x0, x1], prfum
+    # pldl1keep, [x0] and prfm pldl1keep, #8 at 0x1000.
+    (imm,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "000480f9")
+    assert shape(access(imm)) == ("None_", "x0", None, 1, 8, 0, "None_")
+    (reg,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0068a1f8")
+    assert access(reg).direction.name == "None_"
+    assert (access(reg).base.asm_name, access(reg).index.asm_name) == ("x0", "x1")
+    (unscaled,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "000080f8")
+    assert shape(access(unscaled)) == ("None_", "x0", None, 1, 0, 0, "None_")
+    (literal,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "400000d8")
+    assert literal.assembly.startswith("prfm pldl1keep")
+    assert access(literal).direction.name == "None_" and access(literal).address == 0x1008
+    for insn in (imm, reg, unscaled, literal):
+        assert insn.memory_incomplete is False
+
+
+def test_aarch64_memory_tagging_stores_and_loads_are_decomposed():
+    # Arm ARM, STG, STZG, ST2G, STZ2G, STGP and LDG: the signed 9-bit offset is scaled by the 16-byte tag
+    # granule. STG, ST2G and LDG access the allocation tags of 1, 2 and 1 granules and no data (the access says so);
+    # STZG and STZ2G write 16 and 32 bytes of zeros and tags; STGP writes 16 bytes of data and the tag.
+    # Bytes: stg x19, [sp, #-4000]!; stg x1, [x2], #-16; ldg x26, [x4, #1536]; stgp x16, x12, [x23, #-896];
+    # stgp x26, x23, [x30], #32; stgp x8, x29, [x19, #272]!; stz2g x17, [x12, #784]; st2g x26, [x2], #-4016.
+    cases = (
+        ("f36f30d9", ("Write", "sp", None, 1, -4000, 16, "PreIndex"), True, -4000),
+        ("41f43fd9", ("Write", "x2", None, 1, 0, 16, "PostIndex"), True, -16),
+        ("9a0066d9", ("Read", "x4", None, 1, 1536, 16, "None_"), True, None),
+        ("f0322469", ("Write", "x23", None, 1, -896, 16, "None_"), False, None),
+        ("da5f8168", ("Write", "x30", None, 1, 0, 16, "PostIndex"), False, 32),
+        ("68f68869", ("Write", "x19", None, 1, 272, 16, "PreIndex"), False, 272),
+        ("9119e3d9", ("Write", "x12", None, 1, 784, 32, "None_"), False, None),
+        ("5a54b0d9", ("Write", "x2", None, 1, 0, 32, "PostIndex"), True, -4016),
+    )
+    for hex_bytes, expected, tags_only, writeback_offset in cases:
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_REVIEW_FEATURES, 0x1000, hex_bytes)
+        assert insn.memory_incomplete is False, insn.assembly
+        assert shape(access(insn)) == expected, insn.assembly
+        assert access(insn).allocation_tags_only is tags_only, insn.assembly
+        assert access(insn).has_writeback_offset is (writeback_offset is not None), insn.assembly
+        if writeback_offset is not None:
+            assert access(insn).writeback_offset == writeback_offset, insn.assembly
+
+
+def test_aarch64_authenticated_loads_are_decomposed():
+    # Arm ARM, LDRAA and LDRAB: the signed 10-bit offset is scaled by 8, the load is 8 bytes, and the `!` form
+    # writes the address back to the base. Bytes: ldraa x22, [x30, #3024]; ldraa x11, [sp, #-1008]!; ldrab x21,
+    # [x7, #-632]!.
+    (plain,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "d6a737f8")
+    assert shape(access(plain)) == ("Read", "x30", None, 1, 3024, 8, "None_")
+    (pre,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "eb2f78f8")
+    assert shape(access(pre)) == ("Read", "sp", None, 1, -1008, 8, "PreIndex")
+    assert access(pre).writeback_offset == -1008
+    (ldrab,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "f51cfbf8")
+    assert shape(access(ldrab)) == ("Read", "x7", None, 1, -632, 8, "PreIndex")
+    for insn in (plain, pre, ldrab):
+        assert insn.memory_incomplete is False
+
+
+def sve_shape(mem):
+    return (
+        mem.direction.name,
+        mem.base.asm_name,
+        mem.index.asm_name if mem.index else None,
+        mem.displacement,
+        mem.width_bytes,
+        mem.vl_scaled,
+        mem.displacement_in_vl_units,
+        mem.vl_unit_divisor,
+        mem.vl_unit_count,
+    )
+
+
+def test_aarch64_sve_fills_spills_and_contiguous_accesses_have_vl_units():
+    # Arm ARM, SVE LDR (vector), LDR (predicate), LD1W, LD1B (scalar plus immediate), LD2B: the immediate counts
+    # multiples of the vector length ("mul vl"): a vector for LDR z and for LD1W, a predicate (VL/8 bytes) for LDR p,
+    # and for a widening load such as `ld1b {z7.s}` the memory vector, which is VL/4 bytes. LD2B moves two vectors
+    # and its immediate is a multiple of two. The extent depends on the vector length, so the width is 0.
+    # Bytes: ldr z0, [x0, #1, mul vl]; ldr p0, [x0]; ldr p4, [x21, #22, mul vl]; ld1w {z0.s}, p0/z, [x0];
+    # st1w {z0.s}, p0, [x0, #1, mul vl]; ld1b {z7.s}, p7/z, [x10, #-3, mul vl]; ld2b {z17.b, z18.b}, p6/z,
+    # [x11, #-4, mul vl].
+    cases = (
+        ("00448085", ("Read", "x0", None, 1, 0, True, True, 1, 1)),
+        ("00008085", ("Read", "x0", None, 0, 0, True, True, 8, 1)),
+        ("a41a8285", ("Read", "x21", None, 22, 0, True, True, 8, 1)),
+        ("00a040a5", ("Read", "x0", None, 0, 0, True, True, 1, 1)),
+        ("00e041e5", ("Write", "x0", None, 1, 0, True, True, 1, 1)),
+        ("47bd4da4", ("Read", "x10", None, -3, 0, True, True, 4, 1)),
+        ("71f92ea4", ("Read", "x11", None, -4, 0, True, True, 1, 2)),
+    )
+    for hex_bytes, expected in cases:
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, hex_bytes)
+        assert insn.memory_incomplete is False, insn.assembly
+        assert sve_shape(access(insn)) == expected, insn.assembly
+
+
+def test_aarch64_sve_register_offsets_and_replicating_loads():
+    # Arm ARM, LD1H (scalar plus scalar): the index is shifted left by the element size, here 1. LD1RB loads one byte
+    # and replicates it, LD1RQB loads 16 bytes and LD1RQH (scalar plus scalar) shifts its index by 1; their
+    # immediates are in bytes and their size is fixed. Bytes: ld1h {z12.h}, p3/z, [x23, x11, lsl #1]; ld1rb
+    # {z20.b}, p6/z, [x19, #1]; ld1rqb {z8.b}, p2/z, [x19, #112]; ld1rqh {z27.h}, p4/z, [x2, x13, lsl #1].
+    (ld1h,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "ec4eaba4")
+    assert (access(ld1h).base.asm_name, access(ld1h).index.asm_name, access(ld1h).scale) == ("x23", "x11", 2)
+    assert access(ld1h).index_shift == 1 and access(ld1h).vl_scaled and not access(ld1h).displacement_in_vl_units
+    (ld1rb,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "749a4184")
+    assert shape(access(ld1rb)) == ("Read", "x19", None, 1, 1, 1, "None_")
+    assert not access(ld1rb).vl_scaled
+    (ld1rqb,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "682a07a4")
+    assert shape(access(ld1rqb)) == ("Read", "x19", None, 1, 112, 16, "None_")
+    (ld1rqh,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "5b108da4")
+    assert (access(ld1rqh).index.asm_name, access(ld1rqh).scale, access(ld1rqh).width_bytes) == ("x13", 2, 16)
+
+
+def test_aarch64_post_index_immediates_are_decoded():
+    # Arm ARM, LDR (immediate, post-index): the base grows by the signed 9-bit immediate, in bytes; LDP post-index
+    # scales it by the register size; LD1 (multiple structures, post-indexed) by an immediate adds the transfer
+    # size (16 bytes for one 128-bit register) and by a register adds that register, which no constant describes.
+    # Bytes: ldr x1, [x2], #8; ldrh w11, [x0, #-16]!; ldp x29, x30, [sp], #16; ld1 {v0.16b}, [x0], #16;
+    # ld1 {v0.16b}, [x0], x1.
+    (ldr,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "418440f8")
+    assert access(ldr).writeback.name == "PostIndex" and access(ldr).writeback_offset == 8
+    assert access(ldr).displacement == 0
+    (pre,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0b0c5f78")
+    assert access(pre).writeback.name == "PreIndex" and access(pre).writeback_offset == -16
+    (ldp,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "fd7bc1a8")
+    assert ldp.assembly == "ldp x29, x30, [sp], #16"
+    assert access(ldp).writeback_offset == 16
+    (ld1,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0070df4c")
+    assert ld1.assembly == "ld1 { v0.16b }, [x0], #16"
+    assert access(ld1).writeback_offset == 16
+    (by_register,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0070c14c")
+    assert by_register.assembly == "ld1 { v0.16b }, [x0], x1"
+    assert access(by_register).has_writeback_offset is False
+    assert [op.role for op in by_register.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+
 
 
 def test_register_tuples_stand_for_their_members():
@@ -966,3 +1340,907 @@ def test_ppc_ra_zero_reads_no_register():
     (ld,) = decode("powerpc64le-linux-gnu", "", 0x1000, "080060e8")
     assert regs(ld.regs_read) == set()
     assert ld.memory[0].address == 8
+
+ARM_NEON = "+neon,+vfp4,+dsp"
+ARM_TRIPLE = "armv7-unknown-linux-gnueabihf"
+THUMB_TRIPLE = "thumbv7-unknown-linux-gnueabihf"
+
+
+def arm(hex_bytes, address=0x1000):
+    (insn,) = decode(ARM_TRIPLE, ARM_NEON, address, hex_bytes)
+    return insn
+
+
+def thumb(hex_bytes, address=0x1000):
+    (insn,) = decode(THUMB_TRIPLE, ARM_NEON, address, hex_bytes)
+    return insn
+
+
+def test_arm_neon_lists_of_three_and_four_registers_have_their_full_width():
+    # VLD1 and VST1 (multiple single elements) move every register of the list, 8 bytes for each D register (Arm ARM,
+    # VLD1, VST1). Bytes: vst1.64 {d0-d3}, [r0:256]! (ARM and Thumb), vld1.8 {d0,d1,d2}, vld1.8 {d1-d4}.
+    for insn in (arm("fd0200f4"), thumb("00f9fd02")):
+        assert insn.assembly.startswith("vst1.64")
+        assert access(insn).width_bytes == 32
+        assert regs(insn.regs_read) >= {"r0", "d0", "d1", "d2", "d3"}
+        # With Rm = 1101 the base grows by the size of the transfer (Arm ARM, VST1, "Rm == 13").
+        assert access(insn).writeback.name == "PostIndex" and access(insn).writeback_offset == 32
+    three = arm("0f0620f4")
+    assert access(three).width_bytes == 24
+    assert regs(three.regs_written) == {"d0", "d1", "d2"}
+    four = arm("0f1220f4")
+    assert access(four).width_bytes == 32
+    assert regs(four.regs_written) == {"d1", "d2", "d3", "d4"}
+
+
+def test_arm_neon_lane_and_replicating_forms_have_their_element_width():
+    # VLD1 (single element to one lane) and VLD1 (single element to all lanes) move one element: the size in the
+    # opcode (Arm ARM, VLD1). VLD3 and VLD4 of a lane move one element for each register of the structure. Bytes:
+    # vld1.8 {d0[1]}, [r0]!; vld1.32 {d0[1]}, [r0]; vld1.8 {d0[]}, [r0]!; vld1.16 {d0[], d1[]}, [r0];
+    # vld4.16 {d0[1]-d3[1]}, [r0]; vld3.8 {d0-d2}, [r0].
+    assert access(arm("2d00a0f4")).width_bytes == 1
+    assert access(arm("8f08a0f4")).width_bytes == 4
+    assert access(arm("0d0ca0f4")).width_bytes == 1
+    assert access(arm("6f0ca0f4")).width_bytes == 2
+    assert access(arm("4f07a0f4")).width_bytes == 8
+    assert access(arm("0f0420f4")).width_bytes == 24
+
+
+def test_arm_neon_lane_forms_write_the_base_back():
+    # Rm = 1101 (`!`) adds the transfer size to the base and any other Rm adds that register (Arm ARM, VLD1 single
+    # element to one lane, and VST1). Bytes: vld1.8 {d0[1]}, [r0]!; vld1.8 {d0[1]}, [r0], r2;
+    # vst1.16 {d0[1]}, [r0]!; vld1.8 {d0[]}, [r0], r2.
+    fixed = arm("2d00a0f4")
+    assert access(fixed).writeback.name == "PostIndex" and access(fixed).writeback_offset == 1
+    assert "r0" in regs(fixed.regs_written)
+    by_register = arm("2200a0f4")
+    assert access(by_register).writeback.name == "PostIndex"
+    assert access(by_register).has_writeback_offset is False
+    assert [op.role for op in by_register.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+    store = arm("4d0480f4")
+    assert access(store).writeback_offset == 2
+    replicate = arm("020ca0f4")
+    assert access(replicate).has_writeback_offset is False
+    assert [op.role for op in replicate.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+
+
+def test_arm_coprocessor_transfers_are_decomposed():
+    # LDC and STC address [Rn, #+/-imm8*4] with P and W choosing offset, pre-index and post-index forms (Arm ARM, LDC
+    # (immediate)). The option form [Rn], {option} (P = 0, W = 0, U = 1) does not step the base. Bytes:
+    # ldc p5, c6, [r2, #-448]!; ldc p5, c6, [r12], #-416; stc p5, c6, [r12, #8]; ldcl p5, c6, [r2], #4;
+    # stcl p5, c6, [r12], {5}; ldc2 p5, c6, [r2, #4].
+    pre = arm("706532ed")
+    assert pre.assembly == "ldc p5, c6, [r2, #-448]!"
+    assert (access(pre).direction.name, access(pre).base.asm_name) == ("Read", "r2")
+    assert access(pre).displacement == -448 and access(pre).writeback.name == "PreIndex"
+    assert access(pre).decomposed and access(pre).width_bytes == 4
+    assert "r2" in regs(pre.regs_written)
+    assert [(op.value, op.value_meaning) for op in pre.operands[:2]] == [(5, "coprocessor"), (6, "coprocessor_register")]
+    post = arm("68653cec")
+    assert access(post).displacement == 0 and access(post).writeback.name == "PostIndex"
+    assert access(post).writeback_offset == -416
+    plain = arm("02658ced")
+    assert plain.assembly == "stc p5, c6, [r12, #8]"
+    assert access(plain).direction.name == "Write" and access(plain).displacement == 8
+    assert access(plain).writeback.name == "None_"
+    long_post = arm("0165f2ec")
+    assert access(long_post).writeback_offset == 4 and access(long_post).direction.name == "Read"
+    option = arm("0565ccec")
+    assert option.assembly == "stcl p5, c6, [r12], {5}"
+    assert access(option).writeback.name == "None_" and access(option).displacement == 0
+    assert option.operands[3].value_meaning == "coprocessor_option" and option.operands[3].value == 5
+    unconditional = arm("016592fd")
+    assert unconditional.assembly == "ldc2 p5, c6, [r2, #4]"
+    assert access(unconditional).direction.name == "Read" and access(unconditional).displacement == 4
+    assert access(thumb("95ed0236")).decomposed
+
+
+def test_thumb_unprivileged_loads_access_memory():
+    # LDRT, LDRBT, LDRHT, LDRSHT and LDRSBT read [Rn, #imm8] with the access rights of user code (Arm ARM, LDRT,
+    # encoding T1). Bytes: ldrt r0, [r1, #4]; ldrbt r0, [r1]; ldrsht r0, [r1, #3]; ldrsbt r0, [r1, #2].
+    for hex_bytes, width, displacement in (("51f8040e", 4, 4), ("11f8000e", 1, 0), ("31f9030e", 2, 3), ("11f9020e", 1, 2)):
+        insn = thumb(hex_bytes)
+        assert insn.may_load
+        assert (access(insn).direction.name, access(insn).base.asm_name) == ("Read", "r1")
+        assert (access(insn).width_bytes, access(insn).displacement) == (width, displacement)
+        assert insn.memory_incomplete is False
+
+
+def test_thumb_table_branches_read_the_table_entry():
+    # TBB reads the byte at Rn + Rm and TBH the halfword at Rn + 2 * Rm (Arm ARM, TBB, TBH). With Rn = PC the table
+    # follows the instruction. Bytes: tbb [r0, r1]; tbh [r0, r1, lsl #1]; tbb [pc, r1].
+    tbb = thumb("d0e801f0")
+    assert tbb.assembly == "tbb [r0, r1]"
+    assert (access(tbb).base.asm_name, access(tbb).index.asm_name) == ("r0", "r1")
+    assert (access(tbb).scale, access(tbb).width_bytes, access(tbb).direction.name) == (1, 1, "Read")
+    tbh = thumb("d0e811f0")
+    assert (access(tbh).scale, access(tbh).width_bytes) == (2, 2)
+    assert access(thumb("dfe801f0")).pc_relative
+    assert tbb.memory_incomplete is False
+
+
+def test_arm_instructions_without_an_address_have_no_access():
+    # SADD8, SEL, VMSR and VMRS touch registers only (Arm ARM, SADD8, SEL, VMSR, VMRS); LLVM's tables carry a load flag
+    # on them. Bytes: sadd8 r0, r1, r2 (ARM and Thumb); sel r0, r1, r2; vmsr fpscr, r0; vmrs r0, fpscr.
+    for insn in (arm("920f11e6"), arm("b20f81e6"), thumb("81fa02f0"), arm("100ae1ee"), arm("100af1ee")):
+        assert insn.memory == []
+        assert insn.memory_incomplete is False
+
+
+def test_arm_adr_has_a_resolved_target():
+    # ADR adds the offset to Align(PC, 4), the PC being the address plus 4 in Thumb state (Arm ARM, ADR). At 0x1000,
+    # `adr r0, #16` (04a0) is at 0x1004 + 16 and `adr.w r0, #-16` (aff21000) at 0x1004 - 16.
+    assert thumb("04a0").operands[1].target == 0x1014
+    assert thumb("aff21000").operands[1].target == 0x0FF4
+    assert thumb("04a0").operands[1].kind.name == "PcRelative"
+
+
+def test_arm_status_registers_are_read_and_written():
+    # MRS reads the CPSR or, with R set, the SPSR; MSR writes them (Arm ARM, MRS, MSR (immediate)); RRX shifts the
+    # carry flag in (Arm ARM, RRX); the exception-return LDM restores the CPSR from the SPSR. Bytes:
+    # mrs r0, apsr; mrs r0, spsr; msrle CPSR_fxc, #imm; msrhi SPSR_fsc, #imm; add r0, r1, r2, rrx;
+    # ldm r6!, {r0, r7, pc}^; ldm r6, {r0, r1}^.
+    assert "cpsr" in regs(arm("00000fe1").regs_read)
+    assert "spsr" in regs(arm("00004fe1").regs_read)
+    assert "cpsr" in regs(arm("17f72bd3").regs_written)
+    spsr_write = arm("54f76d83")
+    assert "spsr" in regs(spsr_write.regs_written) and "cpsr" not in regs(spsr_write.regs_written)
+    assert "cpsr" in regs(arm("620081e0").regs_read)
+    assert "cpsr" in regs(arm("674051e0").regs_read)
+    exception_return = arm("8180f6e8")
+    assert {"cpsr"} <= regs(exception_return.regs_written) and "spsr" in regs(exception_return.regs_read)
+    assert "cpsr" not in regs(arm("0300d6e8").regs_written)
+
+
+def test_arm_vtbx_lists_every_table_register():
+    # VTBX with three table registers reads d12, d13 and d14 (Arm ARM, VTBL, VTBX). Bytes: vtbx.8 d17, {d12-d14}, d29.
+    insn = thumb("fcff6d1a")
+    assert regs(insn.regs_read) == {"d17", "d12", "d13", "d14", "d29"}
+
+
+def test_arm_immediates_and_shifts_are_decoded():
+    # A modified immediate is an 8-bit value rotated right by twice the 4-bit field (Arm ARM, ARMExpandImm); a
+    # register-shifted operand has its shift decoded, with a shift field of 0 meaning 32 for LSR and ASR and ROR #0
+    # meaning RRX (Arm ARM, DecodeImmShift). Bytes: movlt sp, #116, #26 (116 ror 26 = 7424); mvnlo r7, #21, #30
+    # (21 ror 30 = 84); add r0, r1, r2, rrx; ldr r0, [r1, -r2, asr #32]; ldr r0, [r1, r2, lsr #32];
+    # ldr r0, [r1, r2, rrx].
+    first = arm("74dda0b3").operands[1]
+    assert (first.value, first.value_meaning) == (7424, "rotated_immediate")
+    assert arm("157fe033").operands[1].value == 84
+    rrx = arm("620081e0").operands[3]
+    assert (rrx.shift, rrx.value, rrx.value_meaning) == ("rrx", 1, "shift_amount")
+    asr = access(arm("420011e7"))
+    assert (asr.index_extend, asr.index_shift) == ("asr", 32)
+    lsr = access(arm("220091e7"))
+    assert (lsr.index_extend, lsr.index_shift) == ("lsr", 32)
+    memory_rrx = arm("620091e7")
+    assert access(memory_rrx).index_extend == "rrx" and "cpsr" in regs(memory_rrx.regs_read)
+
+
+def test_arm_post_index_offsets_are_decoded():
+    # A post-indexed access is at the base and the base then changes by the offset (Arm ARM, LDR (immediate), A1;
+    # LDRT). Bytes: ldr r0, [r1], #4; strge pc, [r5], #-2470; ldrt r0, [r1], #4; ldrsh r0, [r1], -r2.
+    ldr = arm("040091e4")
+    assert access(ldr).displacement == 0 and access(ldr).writeback_offset == 4
+    assert access(arm("a6f905a4")).writeback_offset == -2470
+    assert access(arm("0400b1e4")).writeback_offset == 4
+    assert access(arm("f20011e0")).has_writeback_offset is False
+
+def bytes_of(text):
+    """The ARM encoding of one instruction, assembled by Nyxstone itself."""
+    return bytes(Nyxstone("armv7-unknown-linux-gnueabihf", features=ARM_NEON).assemble(text, 0x1000)).hex()
+
+
+def _implicit(entries, name):
+    return [e.implicit for e in entries if e.reg.asm_name == name]
+
+
+def test_arm_blx_register_writes_lr_implicitly():
+    # BLX (register) reads Rm and writes LR as a side effect of the call, LR is not an operand of the instruction (Arm ARM,
+    # BLX (register), A1 and T1). `blx lr` has LR as its operand, so LR is read explicitly and still written implicitly.
+    for insn in (arm("3eff2fe1"), thumb("f047")):
+        assert insn.kind.name == "IndirectCall"
+        assert _implicit(insn.regs_written, "lr") == [True]
+        assert _implicit(insn.regs_read, "lr") == [False]
+    # `bx lr` has no implicit register at all and `blx r12` reads r12 explicitly (Arm ARM, BX and BLX (register)).
+    assert _implicit(arm("1eff2fe1").regs_read, "lr") == [False]
+    assert _implicit(arm("3cff2fe1").regs_read, "r12") == [False]
+
+
+def test_arm_thumb_subs_pc_lr_is_a_return():
+    # SUBS PC, LR, #imm8 (T32 encoding T1 of SUBS PC, LR and related instructions, Arm ARM) reads LR and SPSR, writes the PC
+    # and restores CPSR from SPSR. `subs pc, lr, #4` is the usual exception return. Bytes: subs pc, lr, #4.
+    insn = thumb("def3048f")
+    assert insn.kind.name == "Return"
+    assert {"lr", "spsr"} <= regs(insn.regs_read)
+    assert {"pc", "cpsr"} <= regs(insn.regs_written)
+
+
+def test_arm_unprivileged_halfword_offsets_are_signed():
+    # LDRHT, LDRSHT, LDRSBT with an immediate (Arm ARM, A1 encodings) add or subtract the 8-bit offset after the access,
+    # U (bit 23) selects the sign. Bytes: ldrht r0, [r1], #4; ldrsht r0, [r1], #-62; ldrsbt r0, [r1], #-3.
+    assert access(arm("b400f1e0")).writeback_offset == 4
+    assert access(arm("be0371e0")).writeback_offset == -62
+    assert access(arm("d30071e0")).writeback_offset == -3
+
+
+def test_arm_neon_post_index_register_is_the_writeback_offset():
+    # VLD1 (multiple single elements) with Rm other than 13 and 15 adds Rm to the base after the access (Arm ARM, VLD1,
+    # post-indexed register). Bytes: vld1.8 {d1}, [r3:64], lr; vld1.8 {d1}, [r3], r2.
+    for text, name in (("1e1723f4", "lr"), ("021723f4", "r2")):
+        insn = arm(text, address=0x1000)
+        roles = {op.reg.asm_name: op.role for op in insn.operands if op.kind.name == "Register"}
+        assert roles[name] == "writeback_offset"
+
+
+def test_arm_register_offsets_report_their_sign():
+    # LDR (register), A1: U (bit 23) selects add or subtract of Rm (Arm ARM). Bytes: ldr r0, [r1], -r2; ldr r0, [r1], r2;
+    # ldrsh r0, [r10, -r0]!.
+    assert access(arm("020011e6")).index_subtract is True
+    assert access(arm("020091e6")).index_subtract is False
+    assert access(arm("f0003ae1")).index_subtract is True
+
+
+def test_arm_pre_index_and_block_transfers_report_writeback_offsets():
+    # Pre-indexed forms update the base to the address (Arm ARM, LDRSB (immediate), pre-indexed; LDC). A block transfer
+    # with writeback moves the base by the number of registers times four, down for DA and DB (Arm ARM, STM and LDM).
+    # Bytes: ldrsb r0, [r1, #-3]!; ldc p1, c2, [r3, #8]!; stmda r0!, {r1, r2}.
+    assert access(arm("d30071e1")).writeback_offset == -3
+    assert access(arm("0221b3ed")).writeback_offset == 8
+    assert access(arm("060020e8")).writeback_offset == -8
+
+
+def _values(insn):
+    return [(op.value, op.value_meaning, op.shift) for op in insn.operands if op.has_value]
+
+
+def test_thumb_shift_by_32_and_scaled_stack_offsets_are_decoded():
+    # LSR and ASR (immediate) encode a shift by 32 as imm5 = 0 (Arm ARM, ASR (immediate), LSR (immediate)). ADD (SP plus
+    # immediate) T1 and T2 and SUB (SP minus immediate) T1 hold imm8 or imm7 as a number of words. Bytes: asrs r0, r1,
+    # #32; lsrs r0, r1, #32; asr.w r0, r1, #32; add r0, sp, #8; add sp, #8; sub sp, #8.
+    assert _values(thumb("0810")) == [(32, "shift_amount", "asr")]
+    assert _values(thumb("0808")) == [(32, "shift_amount", "lsr")]
+    assert _values(thumb("4fea2100")) == [(32, "shift_amount", "asr")]
+    for text in ("02a8", "02b0", "82b0"):
+        assert _values(thumb(text)) == [(8, "byte_offset", "")]
+
+
+def test_arm_saturation_bit_field_pack_and_extend_fields_are_decoded():
+    # SSAT saturates to sat_imm + 1 bits, USAT to sat_imm bits, with an optional LSL or ASR of the source, ASR #0 meaning
+    # 32; BFC and BFI take lsb and msb, SBFX and UBFX lsb and widthm1; PKHTB shifts right, ASR #0 meaning 32; the
+    # extensions rotate by rotate * 8 (Arm ARM, SSAT, USAT, BFC, BFI, SBFX, UBFX, PKHBT, SXTB and UXTAB). Bytes: ssat r0,
+    # #8, r1, asr #3; usat r0, #8, r1, lsl #3; bfi r0, r1, #4, #8; ubfx r0, r1, #4, #8; pkhtb r0, r1, r2, asr #32; uxtab
+    # r0, r1, r2, ror #16.
+    assert _values(arm(bytes_of("ssat r0, #8, r1, asr #3"))) == [(8, "saturate_width", ""), (3, "shift_amount", "asr")]
+    assert _values(arm(bytes_of("usat r0, #8, r1, lsl #3"))) == [(8, "saturate_width", ""), (3, "shift_amount", "lsl")]
+    bfi = arm(bytes_of("bfi r0, r1, #4, #8"))
+    assert _values(bfi) == [(4, "bitfield_lsb", "")] and bfi.operands[3].value_width == 8
+    ubfx = arm(bytes_of("ubfx r0, r1, #4, #8"))
+    assert _values(ubfx) == [(4, "bitfield_lsb", ""), (8, "bitfield_width", "")] and ubfx.operands[2].value_width == 8
+    assert _values(arm(bytes_of("pkhtb r0, r1, r2, asr #32"))) == [(32, "shift_amount", "asr")]
+    assert _values(arm(bytes_of("uxtab r0, r1, r2, ror #16"))) == [(16, "rotation", "ror")]
+
+
+def test_arm_coprocessor_fields_are_decoded():
+    # MCR, MRC and CDP carry coproc, opc1, CRn, CRm and opc2 (CDP: opc1, CRd, CRn, CRm, opc2); MRRC and MCRR carry coproc,
+    # opc1 and CRm (Arm ARM, MCR, MRC, CDP, MRRC). Bytes: mrc p15, #1, r0, c2, c3, #4; cdp p7, #1, c2, c3, c4, #5; mrrc p15,
+    # #3, r0, r1, c2.
+    assert [v[:2] for v in _values(arm(bytes_of("mrc p15, #1, r0, c2, c3, #4")))] == [
+        (15, "coprocessor"), (1, "coprocessor_opcode"), (2, "coprocessor_register"), (3, "coprocessor_register"),
+        (4, "coprocessor_opcode")]
+    assert [v[1] for v in _values(arm(bytes_of("cdp p7, #1, c2, c3, c4, #5")))] == [
+        "coprocessor", "coprocessor_opcode", "coprocessor_register", "coprocessor_register", "coprocessor_register",
+        "coprocessor_opcode"]
+    assert [v[:2] for v in _values(arm(bytes_of("mrrc p15, #3, r0, r1, c2")))] == [
+        (15, "coprocessor"), (3, "coprocessor_opcode"), (2, "coprocessor_register")]
+
+
+def test_arm_neon_immediates_and_fraction_bits_are_decoded():
+    # AdvSIMDExpandImm (Arm ARM, VMOV (immediate)): cmode 0010 shifts imm8 left by 8 and 1100 shifts it left by 8 with ones
+    # below; op = 1, cmode = 1110 expands each bit of imm8 to a byte. VMOV.F32 uses VFPExpandImm, 1.5f being 0x3fc00000 and
+    # 1.5 being 0x3ff8000000000000. VCVT with fixed point has fbits fraction bits, the VFP forms hold size - fbits.
+    assert _values(arm(bytes_of("vmov.i32 q0, #0x1200")))[0][:2] == (0x1200, "modified_immediate")
+    assert _values(arm(bytes_of("vmov.i32 q0, #0x12ff")))[0][:2] == (0x12FF, "modified_immediate")
+    assert _values(arm(bytes_of("vmvn.i32 d0, #0x12ff")))[0][:2] == (0x12FF, "modified_immediate")
+    value, meaning, _ = _values(arm(bytes_of("vmov.i64 d0, #0xff00ff00ff00ff00")))[0]
+    assert meaning == "modified_immediate" and value & 0xFFFFFFFFFFFFFFFF == 0xFF00FF00FF00FF00
+    assert _values(arm(bytes_of("vmov.f32 d0, #1.5")))[0][:2] == (0x3FC00000, "float_bits")
+    assert _values(arm(bytes_of("vmov.f64 d0, #1.5")))[0][:2] == (0x3FF8000000000000, "float_bits")
+    for text in ("vcvt.f32.s32 q0, q1, #4", "vcvt.f32.s32 s0, s0, #4", "vcvt.s16.f32 s0, s0, #4"):
+        assert _values(arm(bytes_of(text))) == [(4, "fraction_bits", "")], text
+
+
+def test_arm_neon_structure_forms_list_every_register_with_their_width():
+    # VLD2, VLD3, VLD4 and the matching stores move the registers of the list whole, 8 bytes for each D register, and a
+    # lane or replicating form moves one element for each register of the structure (Arm ARM, VLD2 to VLD4, VST2 to
+    # VST4 (multiple, single lane and all lanes)). Double-spaced lists name d0, d2, d4 and d6. Bytes (ARM): vld2.8
+    # {d0,d1}; vld2.8 {d0,d2}; vld2.16 {d0-d3}!; vld3.8 {d0,d2,d4}; vld4.8 {d0-d3}; vld4.8 {d0,d2,d4,d6}!;
+    # vst2.8 {d0,d1}; vst3.8 {d0-d2}!; vst4.16 {d0,d2,d4,d6}, [r0], r1. Thumb: vst2.16 {d0-d3}; vst2.8 {d0,d2};
+    # vld4.32 {d0[1],d2[1],d4[1],d6[1]}; vld3.8 {d0,d2,d4}!.
+    cases = (
+        (arm("0f0820f4"), 16, {"d0", "d1"}),
+        (arm("0f0920f4"), 16, {"d0", "d2"}),
+        (arm("4d0320f4"), 32, {"d0", "d1", "d2", "d3"}),
+        (arm("0f0520f4"), 24, {"d0", "d2", "d4"}),
+        (arm("0f0020f4"), 32, {"d0", "d1", "d2", "d3"}),
+        (arm("0d0120f4"), 32, {"d0", "d2", "d4", "d6"}),
+        (thumb("a0f9cf0b"), 16, {"d0", "d2", "d4", "d6"}),
+        (thumb("20f90d05"), 24, {"d0", "d2", "d4"}),
+    )
+    for insn, width, registers in cases:
+        assert access(insn).width_bytes == width, insn.assembly
+        assert registers <= regs(insn.regs_written) | {"q0"}, insn.assembly
+        assert insn.memory_incomplete is False
+    stores = ((arm("0f0800f4"), 16, {"q0"}), (arm("0d0400f4"), 24, {"d0", "d1", "d2"}),
+              (arm("410100f4"), 32, {"d0", "d2", "d4", "d6"}), (thumb("00f94f03"), 32, {"d0", "d1", "d2", "d3"}),
+              (thumb("00f90f09"), 16, {"d0", "d2"}))
+    for insn, width, registers in stores:
+        assert access(insn).direction.name == "Write" and access(insn).width_bytes == width, insn.assembly
+        assert registers <= regs(insn.regs_read), insn.assembly
+    # The double-spaced replicating and lane forms: vld2.8 {d0[],d2[]}!; vld4.8 {d0[],d2[],d4[],d6[]}, [r0], r2;
+    # vld3.16 {d0[],d2[],d4[]}; vst3.32 {d0[1],d2[1],d4[1]}; vst4.8 {d0[1]-d3[1]}.
+    assert access(arm("2d0da0f4")).width_bytes == 2 and access(arm("2d0da0f4")).writeback_offset == 2
+    assert access(arm("220fa0f4")).width_bytes == 4 and access(arm("220fa0f4")).has_writeback_offset is False
+    assert access(arm("6f0ea0f4")).width_bytes == 6
+    assert access(arm("cf0a80f4")).width_bytes == 12
+    assert access(arm("2f0380f4")).width_bytes == 4
+    # The post-index steps: vst3.8 {d0-d2}! adds the 24 bytes stored, vld4.8 {d0,d2,d4,d6}! adds 32.
+    assert access(arm("0d0400f4")).writeback_offset == 24 and access(arm("0d0120f4")).writeback_offset == 32
+
+
+def test_arm_coprocessor_transfer_is_complete_for_its_first_word():
+    # The memory access of ldc and stc is modelled for the first word (see `width_source`), so it is not incomplete.
+    for insn in (arm("706532ed"), arm("68653cec"), arm("0565ccec"), thumb("95ed0236")):
+        assert insn.memory_incomplete is False
+        assert access(insn).decomposed and access(insn).width_source == "first_word"
+        assert access(insn).base.valid if hasattr(access(insn).base, "valid") else access(insn).base is not None
+
+AARCH64_PAIR_FEATURES = AARCH64_REVIEW_FEATURES + ",+lse128,+rcpc3,+lscp,+lsui"
+
+
+def test_aarch64_128_bit_atomics_and_rcpc3_pairs_are_decomposed():
+    # FEAT_LSE128 SWPP, LDCLRP and LDSETP, with the A, L and AL orderings, read and write 128 bits at [Xn] (Arm ARM,
+    # SWPP, LDCLRP, LDSETP); the register pair is read and written. FEAT_LRCPC3 LDIAPP and STILP transfer a pair of
+    # registers, 16 bytes of X registers or 8 of W registers; the post-indexed load adds the size of the pair and the
+    # pre-indexed store subtracts it (Arm ARM, LDIAPP, STILP); LDAPP has no offset (Arm ARM, LDAPP). Bytes: swpp x0, x1,
+    # [x2]; swppal x0, x1, [x2]; ldclrp; ldsetpa; ldiapp x0, x1, [x2]; ldiapp x0, x1, [x2], #16; ldiapp w0, w1, [x2];
+    # stilp x0, x1, [x2, #-16]!; stilp x0, x1, [x2]; ldapp x0, x1, [x2].
+    for hex_bytes in ("40802119", "4080e119", "40102119", "4030a119"):
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, hex_bytes)
+        assert (access(insn).direction.name, access(insn).width_bytes) == ("ReadWrite", 16), insn.assembly
+        assert access(insn).base.asm_name == "x2" and access(insn).decomposed
+        assert regs(insn.regs_read) >= {"x0", "x1", "x2"} and regs(insn.regs_written) >= {"x0", "x1"}
+    cases = (
+        ("401841d9", "Read", 16, None, 0),
+        ("400841d9", "Read", 16, 16, 0),
+        ("40184199", "Read", 8, None, 0),
+        ("400801d9", "Write", 16, -16, -16),
+        ("401801d9", "Write", 16, None, 0),
+        ("407841d9", "Read", 16, None, 0),
+    )
+    for hex_bytes, direction, width, offset, displacement in cases:
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, hex_bytes)
+        mem = access(insn)
+        assert (mem.direction.name, mem.width_bytes, mem.displacement) == (direction, width, displacement), insn.assembly
+        assert mem.base.asm_name == "x2" and mem.decomposed and insn.memory_incomplete is False
+        assert (mem.writeback_offset if mem.has_writeback_offset else None) == offset, insn.assembly
+
+
+def test_aarch64_unprivileged_pairs_scale_their_offset():
+    # FEAT_LSUI LDTP, STTP, LDTNP and STTNP address a pair at [Xn, #imm7 * size], size being 8 for X and 16 for Q
+    # registers (Arm ARM, LDTP, STTP, LDTNP, STTNP). Bytes: ldtp x0, x1, [x2, #16]; sttp x0, x1, [x2], #16;
+    # ldtnp x0, x1, [x2]; ldtp q0, q1, [x2, #-32]!; sttnp q0, q1, [x2].
+    (ldtp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400441e9")
+    assert (access(ldtp).displacement, access(ldtp).width_bytes) == (16, 16)
+    (sttp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400481e8")
+    assert access(sttp).direction.name == "Write" and access(sttp).writeback_offset == 16
+    assert access(sttp).displacement == 0
+    (ldtnp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400440e8")
+    assert (access(ldtnp).width_bytes, access(ldtnp).direction.name) == (16, "Read")
+    (pre,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "4004ffed")
+    assert (access(pre).displacement, access(pre).width_bytes, access(pre).writeback.name) == (-32, 32, "PreIndex")
+    (sttnp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400400ec")
+    assert (access(sttnp).direction.name, access(sttnp).width_bytes) == ("Write", 32)
+
+AARCH64_SVE_FEATURES = AARCH64_PAIR_FEATURES + ",+sve2p1,+sme2,+sme-f64f64,+sme-i16i64"
+
+
+def sve(hex_bytes):
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_SVE_FEATURES, 0x1000, hex_bytes)
+    return insn
+
+
+def test_sve_gathers_and_scatters_address_each_element():
+    # A gather or scatter makes one access per active element: the address of element i is the scalar base plus the
+    # vector index element, extended and optionally scaled by the memory element size, or the vector base element plus
+    # an immediate counted in memory elements (Arm ARM, LD1B (scalar plus vector), LD1W (vector plus immediate), ST1D
+    # (vector plus immediate)). The vector holds 32- or 64-bit elements. Bytes: ld1b {z0.d}, p0/z, [x1, z2.d];
+    # ld1sb {z0.s}, p0/z, [x1, z2.s, uxtw]; ld1h {z0.d}, p0/z, [x1, z2.d, lsl #1]; ld1w {z0.s}, p0/z,
+    # [x1, z2.s, sxtw #2]; ld1d {z0.d}, p0/z, [x1, z2.d, uxtw #3]; ld1w {z0.s}, p0/z, [z1.s, #8]; ld1sh {z0.d}, p0/z,
+    # [z1.d, #62]; st1d {z0.d}, p0, [z1.d, #16].
+    plain = access(sve("20c042c4"))
+    assert plain.element_addressed and plain.index_is_vector and not plain.base_is_vector
+    assert (plain.base.asm_name, plain.index.asm_name) == ("x1", "z2")
+    assert (plain.width_bytes, plain.element_container_bytes, plain.index_extend, plain.index_shift) == (1, 8, "", 0)
+    unsigned = access(sve("20000284"))
+    assert (unsigned.index_extend, unsigned.element_container_bytes, unsigned.width_bytes) == ("uxtw", 4, 1)
+    shifted = access(sve("20c0e2c4"))
+    assert (shifted.index_extend, shifted.index_shift, shifted.scale, shifted.width_bytes) == ("lsl", 1, 2, 2)
+    signed = access(sve("20406285"))
+    assert (signed.index_extend, signed.index_shift, signed.scale, signed.element_container_bytes) == ("sxtw", 2, 4, 4)
+    doubles = access(sve("2040a2c5"))
+    assert (doubles.index_extend, doubles.index_shift, doubles.width_bytes) == ("uxtw", 3, 8)
+    word = access(sve("20c02285"))
+    assert word.base_is_vector and not word.index_is_vector and word.base.asm_name == "z1"
+    assert (word.displacement, word.width_bytes, word.element_container_bytes) == (8, 4, 4)
+    half = access(sve("2080bfc4"))
+    assert (half.displacement, half.width_bytes, half.direction.name) == (62, 2, "Read")
+    scatter = access(sve("20a0c2e5"))
+    assert (scatter.direction.name, scatter.displacement, scatter.width_bytes) == ("Write", 16, 8)
+    assert scatter.element_addressed and scatter.base_is_vector
+    assert sve("20c042c4").memory_incomplete is False
+
+
+def test_sve_vector_base_with_scalar_offset_forms():
+    # LDNT1, STNT1, LD1Q and ST1Q take a vector base and a scalar offset register in bytes: [Zn.d, Xm] (Arm ARM, LDNT1B
+    # (vector plus scalar), LD1Q, ST1Q). LD1Q and ST1Q move one 128-bit element for each 128 bits of the vector. Bytes:
+    # ldnt1w {z0.s}, p0/z, [z1.s, x2]; ldnt1b {z0.d}, p0/z, [z1.d, x2]; stnt1d {z0.d}, p0, [z1.d, x2];
+    # ld1q {z0.q}, p0/z, [z1.d, x2]; st1q {z0.q}, p0, [z1.d, x2].
+    for hex_bytes, direction, width, container in (("20a00285", "Read", 4, 4), ("20c002c4", "Read", 1, 8),
+                                                  ("202082e5", "Write", 8, 8), ("20a002c4", "Read", 16, 16),
+                                                  ("202022e4", "Write", 16, 16)):
+        mem = access(sve(hex_bytes))
+        assert (mem.direction.name, mem.width_bytes, mem.element_container_bytes) == (direction, width, container)
+        assert mem.base_is_vector and not mem.index_is_vector and mem.index.asm_name == "x2"
+        assert mem.base.asm_name == "z1" and mem.element_addressed
+
+
+def test_sve_prefetches_name_an_address_and_access_nothing():
+    # A prefetch has no direction and no width. [Xn, Zm.d, lsl #3] and [Zn.s, #imm] address per element, [Xn, #imm, mul
+    # vl] counts vector lengths and [Xn, Xm, lsl #k] scales the index by the element size (Arm ARM, PRFB, PRFD, PRFW).
+    # Bytes: prfb [x1, z2.d]; prfd [x1, z2.d, lsl #3]; prfw [z1.s, #4]; prfd [z1.d, #248]; prfb [x1, #1, mul vl];
+    # prfw [x1, #-2, mul vl]; prfb [x1, x2]; prfd [sp, x2, lsl #3].
+    scaled = access(sve("20e062c4"))
+    assert scaled.direction.name == "None_" and scaled.width_bytes == 0 and scaled.element_addressed
+    assert (scaled.index_extend, scaled.index_shift, scaled.element_container_bytes) == ("lsl", 3, 8)
+    assert access(sve("208062c4")).index_shift == 0
+    vector = access(sve("20e00185"))
+    assert vector.base_is_vector and vector.displacement == 4 and vector.element_container_bytes == 4
+    assert access(sve("2be49fc5")).displacement == 248
+    by_vl = access(sve("2000c185"))
+    assert (by_vl.displacement, by_vl.displacement_in_vl_units, by_vl.vl_scaled) == (1, True, True)
+    assert access(sve("2040fe85")).displacement == -2
+    plain = access(sve("20c00284"))
+    assert (plain.index.asm_name, plain.index_shift, plain.element_addressed) == ("x2", 0, False)
+    scaled_register = access(sve("e0c38285"))
+    assert (scaled_register.base.asm_name, scaled_register.index_shift, scaled_register.scale) == ("sp", 3, 8)
+    assert sve("20e062c4").memory_incomplete is False
+
+
+def test_sme_tile_slices_and_array_vectors_are_decomposed():
+    # A ZA tile slice loads or stores at most one streaming vector length of contiguous memory from [Xn, Xm, lsl #k],
+    # k being the log2 of the element size, with the index register XZR when it is absent (Arm ARM, LD1W (SME), ST1Q).
+    # LDR and STR (array vector) move one ZA array vector from [Xn, #imm, mul vl]; LDR (ZT0) moves 64 bytes. Bytes:
+    # ld1w {za0h.s[w12, 0]}, p0/z, [x0]; ld1b {za0v.b[w12, 5]}, p1/z, [x0, x1]; ld1h {za1h.h[w13, 3]}, p0/z,
+    # [x0, x1, lsl #1]; ld1q {za5h.q[w12, 0]}, p0/z, [x0, x1, lsl #4]; st1q {za2v.q[w15, 0]}, p7, [x9, x1, lsl #4];
+    # ldr za[w13, 5], [x1, #5, mul vl]; str za[w12, 0], [x0]; ldr zt0, [x0].
+    no_index = access(sve("00009fe0"))
+    assert (no_index.base.asm_name, no_index.index.asm_name, no_index.vl_scaled) == ("x0", "", True)
+    assert (no_index.vl_unit_divisor, no_index.vl_unit_count, no_index.width_bytes) == (1, 1, 0)
+    byte = access(sve("058401e0"))
+    assert (byte.index.asm_name, byte.index_shift, byte.direction.name) == ("x1", 0, "Read")
+    half = access(sve("0b2041e0"))
+    assert (half.index_extend, half.index_shift, half.scale) == ("lsl", 1, 2)
+    quad = access(sve("0500c1e1"))
+    assert (quad.index_shift, quad.scale) == (4, 16)
+    store = access(sve("22fde1e1"))
+    assert (store.direction.name, store.base.asm_name, store.index_shift) == ("Write", "x9", 4)
+    array = access(sve("252000e1"))
+    assert (array.base.asm_name, array.displacement, array.displacement_in_vl_units, array.vl_scaled) == ("x1", 5, True, True)
+    assert access(sve("000020e1")).direction.name == "Write" and access(sve("000020e1")).displacement == 0
+    table = access(sve("00801fe1"))
+    assert (table.width_bytes, table.direction.name, table.base.asm_name) == (64, "Read", "x0")
+    for hex_bytes in ("00009fe0", "0500c1e1", "252000e1", "00801fe1"):
+        assert sve(hex_bytes).memory_incomplete is False
+
+AARCH64_ATOMIC_FEATURES = AARCH64_SVE_FEATURES + ",+ls64,+mops,+the,+d128"
+
+
+def atomic(hex_bytes):
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_ATOMIC_FEATURES, 0x1000, hex_bytes)
+    return insn
+
+
+def test_aarch64_remaining_atomic_and_pair_forms_are_decomposed():
+    # CAST and CASPT (FEAT_LSUI) compare and swap 64 or 128 bits (Arm ARM, CAST, CASPT); RCWCAS, RCWCLR, RCWSET and
+    # RCWSWP (FEAT_THE, with S for the software form and P for 128 bits) read and write 64 bits, or 128 with P (Arm ARM,
+    # RCWCAS, RCWSWPP); LDAP and STLP (FEAT_LRCPC3) transfer a pair of 64-bit registers; LDAP1 and STL1 one 64-bit lane;
+    # LDTXR, STTXR and STLTXR (FEAT_LSUI) exclusive 32 or 64 bits; ST64BV stores 64 bytes (Arm ARM, ST64BV). Bytes:
+    # casat x23, x26, [x8]; caspat x10, x11, x30, xzr, [x17]; rcwcas x3, x16, [x26]; rcwcaspal ...; rcwscas ...;
+    # rcwsclral x1, x10, [x17]; ldap x22, x6, [x9]; stlp x0, x13, [x26]; stl1 {v6.d}[1], [x30]; stltxr w16, w11, [x0];
+    # sttxr w27, w27, [x3]; st64bv x30, x12, [x14].
+    cases = (
+        ("1a7dd7c9", "ReadWrite", 8, "x8"), ("3e7eca49", "ReadWrite", 16, "x17"), ("500b2319", "ReadWrite", 8, "x26"),
+        ("ac0fe819", "ReadWrite", 16, "x29"), ("690b2659", "ReadWrite", 8, "x27"), ("2a92e178", "ReadWrite", 8, "x17"),
+        ("365946d9", "Read", 16, "x9"), ("405b0dd9", "Write", 16, "x26"), ("c687014d", "Write", 8, "x30"),
+        ("0bfc1089", "Write", 4, "x0"), ("7b7c1b89", "Write", 4, "x3"), ("ccb13ef8", "Write", 64, "x14"),
+    )
+    for hex_bytes, direction, width, base in cases:
+        insn = atomic(hex_bytes)
+        mem = access(insn)
+        assert (mem.direction.name, mem.width_bytes, mem.base.asm_name) == (direction, width, base), insn.assembly
+        assert mem.decomposed and insn.memory_incomplete is False
+
+
+def test_aarch64_memory_copy_and_set_name_both_pointers():
+    # CPYP, CPYM and CPYE write the destination and read the source, both pointers in registers that the instruction
+    # advances, and the byte count is a register (Arm ARM, CPYP, CPYM, CPYE); SETP, SETM, SETE and SETGP write the
+    # destination (Arm ARM, SETP, SETGP). Bytes: cpye [x8]!, [x28]!, x4!; setpt [x9]!, x21!, x8; setgp [x0]!, x1!, x2.
+    copy = atomic("88049c1d")
+    assert [(m.direction.name, m.base.asm_name) for m in copy.memory] == [("Write", "x8"), ("Read", "x28")]
+    assert all(m.width_source == "size_register" and m.width_bytes == 0 for m in copy.memory)
+    assert [op.role for op in copy.operands if op.role == "size"] == ["size"]
+    for hex_bytes, base in (("a916c819", "x9"), ("2004c21d", "x0")):
+        (mem,) = atomic(hex_bytes).memory
+        assert (mem.direction.name, mem.base.asm_name, mem.width_source) == ("Write", base, "size_register")
+        assert atomic(hex_bytes).memory_incomplete is False
+
+def implicit_names(entries):
+    return {entry.reg.asm_name for entry in entries if entry.implicit}
+
+
+def test_x86_registers_that_the_printer_writes_are_explicit():
+    # The Intel SDM operand tables name these registers as operands of the instruction (ADD AL, imm8; ADD EAX, imm32;
+    # TEST EAX, imm32; IN AL, DX; OUT DX, AL; SHL r/m32, CL; XCHG EAX, r32; MOV AL, moffs8), and the printer writes
+    # them, so they are not implicit. Bytes: add al, 5 (04 05); add eax, imm32 (05); test eax, imm32 (a9); in al, dx
+    # (ec); out dx, al (ee); shl ecx, cl (d3 e1); xchg eax, ecx (91); movabs al, [moffs64] (a0).
+    cases = (
+        ("0405", {"al"}, {"al"}),
+        ("05efbeadde", {"eax"}, {"eax"}),
+        ("a9efbeadde", {"eax"}, set()),
+        ("ec", {"dx"}, {"al"}),
+        ("ee", {"dx", "al"}, set()),
+        ("d3e1", {"ecx", "cl"}, {"ecx"}),
+        ("91", {"ecx", "eax"}, {"ecx", "eax"}),
+        ("a0efbeadde00000000", set(), {"al"}),
+    )
+    for hex_bytes, read, written in cases:
+        (insn,) = decode("x86_64-linux-gnu", "", 0x1000, hex_bytes)
+        assert read <= regs(insn.regs_read) and written <= regs(insn.regs_written), insn.assembly
+        assert not (read & implicit_names(insn.regs_read)), insn.assembly
+        assert not (written & implicit_names(insn.regs_written)), insn.assembly
+
+
+def test_x86_registers_that_the_printer_leaves_out_stay_implicit():
+    # The Intel SDM lists these as implicit operands: PUSH decrements RSP (Operation), MUL r/m32 multiplies EAX and
+    # writes EDX:EAX, CWDE widens AX into EAX, and REP MOVSB steps RSI, RDI and counts RCX. A register inside the
+    # printed address (`[rsi]`) is part of the memory operand and not a separate operand. Bytes: push rax; mul ecx;
+    # cwde; rep movsb.
+    (push,) = decode("x86_64-linux-gnu", "", 0x1000, "50")
+    assert {"rsp"} <= implicit_names(push.regs_read) and {"rsp"} <= implicit_names(push.regs_written)
+    assert "rax" not in implicit_names(push.regs_read)
+    (mul,) = decode("x86_64-linux-gnu", "", 0x1000, "f7e1")
+    assert {"eax"} <= implicit_names(mul.regs_read) and {"eax", "edx"} <= implicit_names(mul.regs_written)
+    (cwde,) = decode("x86_64-linux-gnu", "", 0x1000, "98")
+    assert implicit_names(cwde.regs_read) == {"ax"} and implicit_names(cwde.regs_written) == {"eax"}
+    (movs,) = decode("x86_64-linux-gnu", "", 0x1000, "f3a4")
+    assert {"rcx"} <= implicit_names(movs.regs_read) and {"rsi", "rdi", "rcx"} <= implicit_names(movs.regs_written)
+
+
+def test_mips_fp_arithmetic_reads_fcsr_and_not_the_return_address():
+    # MUL.S, MUL.D, DIV.S, DIV.D and MUL.PS round by the rounding mode in the floating-point control and status
+    # register, FCSR (MIPS32 manual, MUL.fmt, DIV.fmt, "Floating Point Control and Status Register"), the register
+    # that the assembler calls FCR31 and prints as $31. It is not $ra, which the manual calls GPR 31 and prints as $ra.
+    # Bytes (little endian): mul.s $f0, $f1, $f2; div.s $f0, $f1, $f2; mul.d and div.d on MIPS32; mul.ps on MIPS64.
+    for triple, features, hex_bytes in (
+        ("mipsel-linux-gnu", "+mips32r2", "02080246"),
+        ("mipsel-linux-gnu", "+mips32r2", "03080246"),
+        ("mipsel-linux-gnu", "+mips32r2", "02102446"),
+        ("mipsel-linux-gnu", "+mips32r2", "03102446"),
+        ("mips64el-linux-gnu", "+mips64r2", "0210c446"),
+    ):
+        (insn,) = decode(triple, features, 0x1000, hex_bytes)
+        names = {entry.reg.name for entry in insn.regs_read}
+        assert "FCR31" in names and not names & {"RA", "RA_64"}, insn.assembly
+        assert all(entry.implicit for entry in insn.regs_read if entry.reg.name == "FCR31")
+
+def test_mips_jalr_hb_calls_when_rd_is_not_zero():
+    # JALR.HB rs places the return address in GPR[rd] (rd = 31 when omitted) and jumps with a hazard barrier, so with
+    # rd != 0 it is a call, as JALR is; with rd = 0 it is a plain jump (MIPS32 and MIPS64 manuals, JALR.HB). Bytes:
+    # jalr.hb $25 (rd = 31, hint 16) on MIPS32 and MIPS64; jalr.hb $4, $25; jalr.hb $zero, $25 on MIPS32, MIPS64 and
+    # release 6, where the zero form is spelled jr.hb.
+    for triple, features in (("mipsel-linux-gnu", "+mips32r2"), ("mips64el-linux-gnu", "+mips64r2"),
+                             ("mipsel-linux-gnu", "+mips32r6"), ("mips64el-linux-gnu", "+mips64r6")):
+        (link,) = decode(triple, features, 0x1000, "09fc2003")
+        assert link.kind.name == "IndirectCall" and link.is_call, (triple, features)
+        assert regs(link.regs_written) == {"$ra"} and "$25" in regs(link.regs_read)
+        (other,) = decode(triple, features, 0x1000, "09242003")
+        assert other.kind.name == "IndirectCall" and regs(other.regs_written) == {"$4"}
+        (jump,) = decode(triple, features, 0x1000, "09042003")
+        assert jump.kind.name == "IndirectBranch" and not jump.is_call and regs(jump.regs_written) == set()
+
+
+def test_ppc_store_conditional_only_writes():
+    # A store-conditional stores if the reservation holds and reads no memory (Power ISA Book II, Store Word Conditional
+    # Indexed, and the byte, halfword and doubleword forms); it sets CR0. Bytes: stwcx. 3, 4, 5.
+    (stwcx,) = decode("powerpc64le-linux-gnu", "", 0x1000, "2d29647c")
+    assert stwcx.assembly == "stwcx. 3, 4, 5"
+    assert access(stwcx).direction.name == "Write" and access(stwcx).width_bytes == 4
+    assert "cr0" in regs(stwcx.regs_written)
+    for asm, width in (("stbcx. 3, 4, 5", 1), ("sthcx. 3, 4, 5", 2), ("stdcx. 3, 4, 5", 8)):
+        code = Nyxstone("powerpc64le-linux-gnu").assemble(asm, 0x1000)
+        (insn,) = decode("powerpc64le-linux-gnu", "", 0x1000, bytes(code).hex())
+        assert (access(insn).direction.name, access(insn).width_bytes) == ("Write", width), asm
+
+def x86(hex_bytes, triple="x86_64-linux-gnu"):
+    (insn,) = decode(triple, "", 0x1000, hex_bytes)
+    return insn
+
+
+def test_x87_stores_to_a_register_and_conditional_moves():
+    # FST ST(i) and FSTP ST(i) copy ST(0) to ST(i), so ST(0) is read and ST(i) written; FSTP then pops the stack (Intel
+    # SDM, FST/FSTP: "Copy ST(0) to ST(i)"). FCMOVcc ST(0), ST(i) copies ST(i) to ST(0) when the condition holds on
+    # CF, ZF or PF, and leaves ST(0) as it was otherwise (Intel SDM, FCMOVcc), so it reads ST(i), ST(0) and EFLAGS and
+    # writes ST(0). Bytes: fst st(1) (dd d1); fstp st(1) (dd d9); fstp st(0) (dd d8); fcmovb st, st(1) (da c1);
+    # fcmovnb (db c1); fcmovu st, st(7) (da df); fcmovnu st, st(0) (db d8).
+    for hex_bytes in ("ddd1", "ddd9"):
+        insn = x86(hex_bytes)
+        assert "st" in regs(insn.regs_read) and "st(1)" in regs(insn.regs_written), insn.assembly
+        assert "st(1)" not in regs(insn.regs_read), insn.assembly
+    pop_to_top = x86("ddd8")
+    assert "st" in regs(pop_to_top.regs_read) and "st" in regs(pop_to_top.regs_written)
+    for hex_bytes, source in (("dac1", "st(1)"), ("dbc1", "st(1)"), ("dadf", "st(7)"), ("dbd8", "st")):
+        insn = x86(hex_bytes)
+        assert {source, "st", "flags"} <= regs(insn.regs_read), insn.assembly
+        assert "st" in regs(insn.regs_written), insn.assembly
+    for second in range(0xC0, 0xE0):
+        for first in (0xDA, 0xDB):
+            insn = x86(bytes([first, second]).hex())
+            assert insn.assembly.startswith("fcmov") and "flags" in regs(insn.regs_read)
+            assert {"st"} <= regs(insn.regs_written)
+
+
+def test_x86_arpl_cmpxchg_and_bound_operands():
+    # ARPL r/m16, r16 adjusts the RPL field of the destination, which it reads and writes, and sets ZF (Intel SDM,
+    # ARPL). CMPXCHG r/m, r compares the accumulator with the destination, so a register destination is read and
+    # written (Intel SDM, CMPXCHG). BOUND r, m reads the register and the bounds in memory and writes nothing (Intel
+    # SDM, BOUND). Bytes: arpl bx, cx (i386, 63 cb); cmpxchg cl, dl (0f b0 d1); bound eax, [edi+10] (62 47 0a);
+    # bound ax, [edi+2] (66 62 47 02).
+    arpl = x86("63cb", "i386-linux-gnu")
+    assert {"bx", "cx"} <= regs(arpl.regs_read) and "bx" in regs(arpl.regs_written)
+    assert "flags" in regs(arpl.regs_written)
+    cmpxchg = x86("0fb0d1")
+    assert {"cl", "dl", "al"} <= regs(cmpxchg.regs_read) and {"cl", "al", "flags"} <= regs(cmpxchg.regs_written)
+    for hex_bytes, register in (("62470a", "eax"), ("66624702", "ax")):
+        bound = x86(hex_bytes, "i386-linux-gnu")
+        assert register in regs(bound.regs_read) and register not in regs(bound.regs_written), bound.assembly
+        assert regs(bound.regs_written) == set()
+
+
+def test_x86_sysret_returns_and_segment_registers_move_on_the_stack():
+    # SYSRET loads RIP from RCX and RFLAGS from R11 and sets CS and SS for user mode (Intel SDM, SYSRET); it is
+    # reported as a return, the kind that fits control going back to the caller. PUSH Sreg reads the segment register
+    # and POP Sreg loads it (Intel SDM, PUSH, POP). Bytes: sysret (0f 07); sysretq (48 0f 07); push fs (0f a0); push gs
+    # (0f a8); pop fs (0f a1); pop gs (0f a9); on i386 push and pop of es, cs, ss, ds (06 0e 16 1e, 07 17 1f), and with
+    # 66.
+    for hex_bytes in ("0f07", "480f07"):
+        sysret = x86(hex_bytes)
+        assert sysret.kind.name == "Return" and sysret.is_return
+        assert {"rcx", "r11"} <= regs(sysret.regs_read) and {"rip", "flags", "cs", "ss"} <= regs(sysret.regs_written)
+    for hex_bytes, segment in (("0fa0", "fs"), ("0fa8", "gs")):
+        assert segment in regs(x86(hex_bytes).regs_read), hex_bytes
+    for hex_bytes, segment in (("0fa1", "fs"), ("0fa9", "gs")):
+        assert segment in regs(x86(hex_bytes).regs_written), hex_bytes
+    for prefix in ("", "66"):
+        for opcode, segment in (("06", "es"), ("0e", "cs"), ("16", "ss"), ("1e", "ds")):
+            assert segment in regs(x86(prefix + opcode, "i386-linux-gnu").regs_read), opcode
+        for opcode, segment in (("07", "es"), ("17", "ss"), ("1f", "ds")):
+            assert segment in regs(x86(prefix + opcode, "i386-linux-gnu").regs_written), opcode
+
+
+def test_x86_segment_override_survives_a_rex_prefix():
+    # A REX prefix that does not come right before the opcode is ignored, and the legacy prefixes around it still apply
+    # (Intel SDM Vol. 2, 2.2.1). Bytes: fs xlatb (64 d7); rex fs xlatb (40 64 d7); fs rex xlatb (64 40 d7).
+    for hex_bytes in ("64d7", "4064d7", "6440d7"):
+        assert access(x86(hex_bytes)).segment.asm_name == "fs", hex_bytes
+    # Outside 64-bit mode 0x40 is `inc eax`, which ends the prefixes.
+    (inc, xlat) = decode("i386-linux-gnu", "", 0x1000, "40d7")
+    assert inc.assembly == "inc eax" and access(xlat).segment.asm_name == ""
+
+A64 = "aarch64-linux-gnu"
+A64_FEATURES = "+v9.5a,+mte,+sve,+sme,+pauth,+lse,+fp8"
+
+
+def a64(text, address=0x1000):
+    """One AArch64 instruction, assembled by Nyxstone itself and decoded again."""
+    nyx = Nyxstone(A64, features=A64_FEATURES)
+    code = list(bytes(nyx.assemble(text, address)))
+    return nyx.disassemble_to_structured(code, address, 0)[0]
+
+
+def test_aarch64_dc_zva_gva_and_gzva_write_a_block():
+    # DC ZVA, DC GVA and DC GZVA are SYS #3, C7, C4, #1, #3 and #4 (Arm ARM, DC ZVA, DC GVA, DC GZVA). Each writes the
+    # block that contains the address in Xt: zeros, allocation tags, or both. The size of the block is in DCZID_EL0, so the
+    # width is unknown. DC GVA sets allocation tags only. Bytes: dc zva, x0 (20740bd5).
+    zva = decode(A64, A64_FEATURES, 0x1000, "20740bd5")[0]
+    mem = access(zva)
+    assert (mem.direction.name, mem.base.asm_name, mem.width_bytes, mem.width_source) == ("Write", "x0", 0, "dczid_block")
+    assert zva.may_store and not mem.allocation_tags_only
+    gva, gzva = a64("dc gva, x1"), a64("dc gzva, x2")
+    assert (access(gva).base.asm_name, access(gva).allocation_tags_only) == ("x1", True)
+    assert (access(gzva).base.asm_name, access(gzva).allocation_tags_only) == ("x2", False)
+    # DC CIVAC, a maintenance by address, is not a data write.
+    assert not a64("dc civac, x0").memory
+
+
+def test_aarch64_logical_immediates_shifts_and_extends_are_decoded():
+    # DecodeBitMasks (Arm ARM, AND (immediate)): 0xff00 is eight ones rotated left by 8 and 0x5555555555555555 is a
+    # two-bit element of one 1, repeated. ADD (shifted register) and ADD (extended register) keep a shift or extend kind
+    # and an amount.
+    assert _values(a64("and x0, x1, #0xff00")) == [(0xFF00, "bitmask_immediate", "")]
+    assert _values(a64("orr w0, w1, #0xff00ff00")) == [(0xFF00FF00, "bitmask_immediate", "")]
+    assert _values(a64("and x0, x1, #0x5555555555555555")) == [(0x5555555555555555, "bitmask_immediate", "")]
+    assert _values(a64("eor x0, x1, #0xfffffffffffffffe")) == [(-2, "bitmask_immediate", "")]
+    assert _values(a64("add x0, x1, x2, lsl #3")) == [(3, "shift_amount", "lsl")]
+    assert _values(a64("orn x0, x1, x2, ror #3")) == [(3, "shift_amount", "ror")]
+    assert _values(a64("add x0, x1, w2, uxtw #2")) == [(2, "extend_amount", "uxtw")]
+    assert _values(a64("add x0, x1, w2, sxtw #1")) == [(1, "extend_amount", "sxtw")]
+
+
+def test_aarch64_condition_codes_have_values_and_names():
+    # The condition field of CSEL, CCMP, FCSEL and B.cond: EQ 0, NE 1, HS 2, LO 3 (Arm ARM, Condition codes table).
+    # CCMP also has the flag value nzcv.
+    csel = a64("csel x0, x1, x2, ne")
+    assert [(op.value, op.value_meaning, op.value_name) for op in csel.operands if op.has_value] == [(1, "condition", "ne")]
+    ccmp = a64("ccmp x0, x1, #4, hs")
+    assert [(op.value, op.value_meaning, op.value_name) for op in ccmp.operands if op.has_value] == [
+        (4, "nzcv", ""), (2, "condition", "hs")]
+    fcsel = a64("fcsel d0, d1, d2, lo")
+    assert [op.value for op in fcsel.operands if op.value_meaning == "condition"] == [3]
+    bne = a64("b.ne #8")
+    assert [(op.value, op.value_name) for op in bne.operands if op.value_meaning == "condition"] == [(1, "ne")]
+
+
+def test_aarch64_bit_fields_and_move_wide_shifts_are_decoded():
+    # UBFX is UBFM with immr = lsb and imms = lsb + width - 1, UBFIZ has immr = -lsb mod size and imms = width - 1; LSL,
+    # LSR and ASR are UBFM and SBFM aliases (Arm ARM, UBFM, SBFM, BFM). MOVZ, MOVN and MOVK shift a 16-bit immediate by
+    # 0, 16, 32 or 48 (Arm ARM, MOVZ).
+    for text in ("ubfx x0, x1, #4, #8", "ubfiz x0, x1, #4, #8", "bfi x0, x1, #4, #8", "bfxil x0, x1, #4, #8",
+                 "bfc x0, #4, #8", "sbfx w0, w1, #4, #8"):
+        values = _values(a64(text))
+        assert [v[:2] for v in values] == [(4, "bitfield_lsb"), (8, "bitfield_width")], text
+    assert _values(a64("sxtb x0, w1")) == [(0, "bitfield_lsb", ""), (8, "bitfield_width", "")]
+    assert _values(a64("lsl x0, x1, #4")) == [(4, "shift_amount", "lsl")]
+    assert _values(a64("lsr x0, x1, #4")) == [(4, "shift_amount", "lsr")]
+    assert _values(a64("asr w0, w1, #4")) == [(4, "shift_amount", "asr")]
+    assert _values(a64("movk x0, #1, lsl #48")) == [(48, "shift_amount", "lsl")]
+
+
+def test_aarch64_floating_point_and_vector_immediates_are_decoded():
+    # VFPExpandImm: 1.5 is 0x3ff8000000000000 as a double, -2.0 is 0xc0000000 as a single and 1.5 is 0x3e00 as a half
+    # (Arm ARM, FMOV (scalar, immediate)). AdvSIMDExpandImm (Arm ARM, MOVI): LSL shifts imm8, MSL shifts it in ones,
+    # and `movi d0` turns each bit of imm8 into a byte.
+    assert _values(a64("fmov d0, #1.5")) == [(0x3FF8000000000000, "float_bits", "")]
+    assert _values(a64("fmov s0, #-2.0")) == [(0xC0000000, "float_bits", "")]
+    assert _values(a64("fmov h0, #1.5")) == [(0x3E00, "float_bits", "")]
+    assert _values(a64("fmov v0.4s, #1.5")) == [(0x3FC00000, "float_bits", "")]
+    assert _values(a64("movi v0.4s, #0x12, lsl #8")) == [(0x1200, "modified_immediate", ""), (8, "shift_amount", "lsl")]
+    assert _values(a64("movi v0.4s, #0x12, msl #8")) == [(0x12FF, "modified_immediate", ""), (8, "shift_amount", "msl")]
+    assert _values(a64("movi v0.8b, #0x12")) == [(0x12, "modified_immediate", "")]
+    value, meaning, _ = _values(a64("movi d0, #0xff00ff00ff00ff00"))[0]
+    assert meaning == "modified_immediate" and value & 0xFFFFFFFFFFFFFFFF == 0xFF00FF00FF00FF00
+
+
+def test_aarch64_system_registers_have_encodings_and_names():
+    # TPIDR_EL0 is S3_3_C13_C0_2 and NZCV is S3_3_C4_C2_0 (Arm ARM, System registers). LLVM keeps op0 - 2, op1, CRn, CRm
+    # and op2 below a set bit 15. A register without a name prints in the generic form and has no value_name.
+    def system(text):
+        insn = a64(text)
+        return [(op.value, op.value_name) for op in insn.operands if op.value_meaning == "system_register"]
+
+    def encoding(op0, op1, crn, crm, op2):
+        return 0x8000 | ((op0 - 2) << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
+
+    assert system("mrs x0, tpidr_el0") == [(encoding(3, 3, 13, 0, 2), "tpidr_el0")]
+    assert system("msr tpidr_el0, x1") == [(encoding(3, 3, 13, 0, 2), "tpidr_el0")]
+    assert system("mrs x0, nzcv") == [(encoding(3, 3, 4, 2, 0), "nzcv")]
+    assert system("msr s3_3_c4_c5_6, x1") == [(encoding(3, 3, 4, 5, 6), "")]
+
+
+def test_aarch64_adr_and_adrp_targets():
+    # ADR adds the immediate to the address of the instruction and ADRP adds it, in pages, to the address with the low 12
+    # bits cleared (Arm ARM, ADR, ADRP). Bytes: adr x0, #8 at 0x1000 (40000010), adrp x0, #0x1000 at 0x1fff (000000b0).
+    (adr,) = decode(A64, A64_FEATURES, 0x1000, "40000010")
+    assert [op.target for op in adr.operands if op.has_target] == [0x1008]
+    (adrp,) = decode(A64, A64_FEATURES, 0x1FFF, "000000b0")
+    assert [op.target for op in adrp.operands if op.has_target] == [0x2000]
+
+
+def test_x86_rel8_branches_with_a_16_bit_operand_size_wrap_at_16_bits():
+    # With an effective operand size of 16 bits the new IP is (IP + rel) AND 0xFFFF (Intel SDM, Jcc and JMP): in 32-bit
+    # mode the 0x66 prefix selects it, in 16-bit mode it is the default. Bytes: 66 74 f0 (je -16) and 66 eb 10 (jmp +16)
+    # at 0x40000000, with ((0x40000003 - 16) & 0xffff) = 0xfff3 and ((0x40000003 + 16) & 0xffff) = 0x13. Without the
+    # prefix the target is the full 32-bit sum.
+    (je,) = decode("i386-linux-gnu", "", 0x40000000, "6674f0")
+    assert je.branch_target == 0xFFF3
+    (jmp,) = decode("i386-linux-gnu", "", 0x40000000, "66eb10")
+    assert jmp.branch_target == 0x13
+    (plain,) = decode("i386-linux-gnu", "", 0x40000000, "74f0")
+    assert plain.branch_target == 0x40000002 - 16
+    (real,) = decode("i386-linux-code16", "", 0x1000, "74f0")
+    assert real.branch_target == 0x1002 - 16
+    (prefixed,) = decode("i386-linux-code16", "", 0x1000, "66eb10")
+    assert prefixed.branch_target == 0x1003 + 16
+
+
+def test_x86_64_xlatb_segment_prefix_after_a_rex_byte():
+    # A REX byte that does not come right before the opcode is ignored, and the segment prefix after it still applies
+    # (Intel SDM Vol. 2, 2.2.1). Bytes: 47 2e d7 (cs) and 40 64 d7 (fs).
+    assert access(decode("x86_64-linux-gnu", "", 0x1000, "472ed7")[0]).segment.asm_name == "cs"
+    assert access(decode("x86_64-linux-gnu", "", 0x1000, "4064d7")[0]).segment.asm_name == "fs"
+
+
+def test_x86_sign_extension_pairs_write_only_the_upper_register():
+    # CWD, CDQ and CQO copy the sign of AX, EAX or RAX into DX, EDX or RDX and leave the accumulator alone; CWDE and CDQE
+    # widen the accumulator in place (Intel SDM, CBW/CWDE/CDQE and CWD/CDQ/CQO). Bytes: 99, 48 99, 66 99, 98, 48 98.
+    for triple, code, written in (("i386-linux-gnu", "99", {"edx"}), ("x86_64-linux-gnu", "4899", {"rdx"}),
+                                  ("i386-linux-gnu", "6699", {"dx"}), ("i386-linux-gnu", "98", {"eax"}),
+                                  ("x86_64-linux-gnu", "4898", {"rax"})):
+        (insn,) = decode(triple, "", 0x1000, code)
+        assert regs(insn.regs_written) == written, code
+
+
+def test_x86_printed_registers_keep_their_implicit_results_implicit():
+    # `push rsp` writes RSP as part of the push, `mul eax` writes EAX and EDX and `div edx` writes EAX and EDX (Intel SDM,
+    # PUSH, MUL, DIV). The printed register is a use operand and the definition of the register stays implicit. Bytes: 54,
+    # f7 e0, f7 f2.
+    (push,) = decode("x86_64-linux-gnu", "", 0x1000, "54")
+    assert _implicit(push.regs_read, "rsp") == [False] and _implicit(push.regs_written, "rsp") == [True]
+    (mul,) = decode("i386-linux-gnu", "", 0x1000, "f7e0")
+    assert _implicit(mul.regs_read, "eax") == [False]
+    assert _implicit(mul.regs_written, "eax") == [True] and _implicit(mul.regs_written, "edx") == [True]
+    (div,) = decode("i386-linux-gnu", "", 0x1000, "f7f2")
+    assert _implicit(div.regs_read, "edx") == [False]
+    assert _implicit(div.regs_written, "eax") == [True] and _implicit(div.regs_written, "edx") == [True]
+
+
+def test_x86_cmpxchg_byte_mov_to_segment_and_pushaw_follow_the_manual():
+    # CMPXCHG r/m8, r8 compares AL (Intel SDM, CMPXCHG). MOV Sreg, r/m16 reads a word and writes the segment register. The
+    # stack pointer of PUSHA and POPA is ESP in 32-bit code with a 16-bit operand size, since the stack-size attribute of
+    # SS decides (Intel SDM, PUSHA/PUSHAD). Bytes: 0f b0 0b; 8e 1d 00 10 00 00; 66 60.
+    (cmpxchg,) = decode("i386-linux-gnu", "", 0x1000, "0fb00b")
+    assert "al" in regs(cmpxchg.regs_read) and "al" in regs(cmpxchg.regs_written)
+    assert "eax" not in regs(cmpxchg.regs_read) and "eax" not in regs(cmpxchg.regs_written)
+    (mov,) = decode("i386-linux-gnu", "", 0x1000, "8e1d00100000")
+    assert regs(mov.regs_written) == {"ds"} and access(mov).direction.name == "Read" and access(mov).width_bytes == 2
+    (pusha,) = decode("i386-linux-gnu", "", 0x1000, "6660")
+    assert access(pusha).base.asm_name == "esp" and access(pusha).width_bytes == 16
+    (popa,) = decode("i386-linux-gnu", "", 0x1000, "6661")
+    assert access(popa).base.asm_name == "esp" and access(popa).width_bytes == 16
+
+
+def test_ppc_load_and_reserve_only_reads():
+    # Load And Reserve Indexed loads from the address and sets a reservation, and does not write memory (Power ISA
+    # Book II, 4.4.1 Load And Reserve and Store Conditional Instructions: lbarx, lharx, lwarx, ldarx, lqarx). The
+    # widths are 1, 2, 4, 8 and 16 bytes. Bytes (ppc64le): a830a47c is ldarx 5, 4, 6; the others are the forms of
+    # lbarx, lharx, lwarx and lqarx with RT 4, RA 5 and RB 6.
+    for code, width in (("6830857c", 1), ("e830857c", 2), ("2830857c", 4), ("a830857c", 8), ("2832857c", 16)):
+        (insn,) = decode("powerpc64le-linux-gnu", "+vsx,+power8-vector,+altivec", 0x1000, code)
+        mem = access(insn)
+        assert (mem.direction.name, mem.width_bytes, mem.base.asm_name, mem.index.asm_name) == ("Read", width, "r5", "r6")
+    (ldarx,) = decode("powerpc64le-linux-gnu", "", 0x1000, "a830a47c")
+    assert access(ldarx).direction.name == "Read" and access(ldarx).width_bytes == 8
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, function in sorted(globals().items()):
+        if name.startswith("test_") and callable(function):
+            try:
+                function()
+            except Exception as error:  # noqa: BLE001
+                failures += 1
+                print("FAIL", name, repr(error))
+            else:
+                print("ok  ", name)
+    raise SystemExit(1 if failures else 0)

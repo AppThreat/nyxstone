@@ -39,7 +39,7 @@ The package and the LLVM version it is linked with are available at run time:
 ```python
 import nyxstone
 
-nyxstone.__version__   # '0.3.1'
+nyxstone.__version__   # '0.3.2'
 nyxstone.llvm_version  # '23.1.7'
 ```
 
@@ -132,7 +132,33 @@ Each result carries:
 - the registers read and written, explicit ones first and then LLVM's implicit ones, each with the architectural
   register that holds it (`eax` and `al` give `RAX`, `w0` gives `X0`) and its width;
 - the memory accesses, each split into base, index, scale, displacement, segment, direction, writeback and width in
-  bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand` or `list`);
+  bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand`, `list`, `element` for
+  a NEON lane access, `first_word` for an ARM coprocessor transfer or `size_register` for an AArch64 memory copy or
+  set, whose byte count is in a register, or `dczid_block` for `dc zva`, `dc gva` and `dc gzva`, whose block size is in
+  DCZID_EL0);
+- for a memory access with writeback, `writeback_offset` (the decoded amount the base changes by, `None` when a
+  register supplies it, in which case that register's operand has the role `writeback_offset`) on ARM, Thumb and
+  AArch64, for pre-indexed, post-indexed and block forms alike;
+- for an ARM access whose index register is subtracted (`ldr r0, [r1], -r2`), `index_subtract`;
+- for AArch64 tag instructions, `allocation_tags_only` (`stg`, `st2g` and `ldg` work on tags and not data), and for SVE
+  and SME accesses, whose extent depends on the vector length, `vl_scaled` with `vl_unit_divisor` and `vl_unit_count`
+  (the access is at most `count` units of `VL / divisor` bytes, `width_bytes` is 0) and `displacement_in_vl_units`
+  (the displacement counts units of `VL / divisor` bytes, as in `[x0, #3, mul vl]`, and is not a byte count);
+- for SVE gathers, scatters and prefetches, `element_addressed`: every active element makes its own access, at the
+  base plus the index plus the displacement, where `base_is_vector` and `index_is_vector` say which of them is a vector
+  register whose element i is used, `element_container_bytes` is the element size of that vector (4, 8 or 16) and
+  `width_bytes` the size of one element's access (0 for a prefetch);
+- for an immediate operand whose LLVM encoding packs fields, `value` and `value_meaning`: `rotated_immediate` (an ARM
+  modified immediate, decoded to the 32-bit number), `shift_amount` with `shift` (the decoded shift of an ARM register
+  operand, where `lsr #32` and `asr #32` are 32 and `rrx` is 1), and for `ldc`, `stc`, `ldc2` and `stc2`
+  `coprocessor`, `coprocessor_register` and `coprocessor_option`. The same fields give, for ARM and Thumb, the shift of
+  `asr`, `lsr`, `ssat`, `usat` and `pkh` (`shift_amount`), `byte_offset` for the stack-pointer adds and subtracts,
+  `saturate_width`, `bitfield_lsb` (with `value_width` for `bfc` and `bfi`) and `bitfield_width`, `rotation` for the
+  extensions, `coprocessor_opcode` and the register fields of `mcr`, `mrc`, `cdp`, `mcrr` and `mrrc`,
+  `modified_immediate` and `float_bits` for NEON and VFP immediates, and `fraction_bits` for fixed-point `vcvt`. On AArch64 the same fields give logical immediates
+  (`bitmask_immediate`), shifted and extended register operands (`shift_amount`, `extend_amount`), condition codes
+  (`condition` with the name in `value_name`, and `nzcv`), bit-field `bitfield_lsb` and `bitfield_width`, the shifts of
+  `movz`, `movn` and `movk`, `fmov` and vector immediates, and `system_register` with its name in `value_name`;
 - for 32-bit ARM the condition code and the position in a Thumb IT block, and for MIPS whether the instruction sits in
   a delay slot;
 - `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so

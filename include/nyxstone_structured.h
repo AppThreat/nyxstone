@@ -79,6 +79,45 @@ struct StructuredOperand {
     std::string role;
     /// The index of the memory access in `StructuredInstruction::memory` this operand belongs to, -1 for none.
     int32_t memory_index = -1;
+    /// The value that the instruction uses, for an immediate operand whose LLVM encoding packs fields. Unset for every
+    /// other operand, whose `imm` is the value. `value_meaning` says what it is: `rotated_immediate` (ARM and Thumb
+    /// modified immediate: the 8-bit value rotated right by twice the rotation field, as a 32-bit number),
+    /// `shift_amount` (the shift amount of an ARM register operand shifted by an immediate, 0 to 32, with `asr #32`
+    /// and `lsr #32` as 32 and `ror #0` as `rrx` with 1, also for the shift of a memory index), `coprocessor` and
+    /// `coprocessor_register` (the coprocessor number and the register `CRd` of an ARM `ldc`, `stc`, `ldc2` or `stc2`,
+    /// which LLVM gives as plain numbers although no general register is meant) or `coprocessor_option` (the option
+    /// of the unindexed `ldc p5, c6, [r2], {5}` form). More ARM and Thumb meanings: `shift_amount` also for the shift
+    /// of `asr`, `lsr` (a field of zero meaning 32), `ssat`, `usat` and `pkh`, with the shift kind in `shift`;
+    /// `byte_offset` (the word count of `add r0, sp, #imm`, `add sp, #imm` and `sub sp, #imm` as bytes);
+    /// `saturate_width` (the number of bits `ssat` and `usat` saturate to); `bitfield_lsb` and `bitfield_width` (of
+    /// `bfc`, `bfi`, `sbfx` and `ubfx`: `bfc` and `bfi` have one operand for both, with the width in `value_width`);
+    /// `rotation` (the rotation in bits of `sxtb`, `uxth` and the other extensions, with `shift` of `ror`);
+    /// `coprocessor`, `coprocessor_opcode` and `coprocessor_register` (the fields of `mcr`, `mrc`, `cdp`, `mcrr`,
+    /// `mrrc` and their `2` forms: the number, the opcode fields and the registers `CRn`, `CRm` and `CRd`);
+    /// `modified_immediate` (the value of a NEON `vmov`, `vmvn`, `vorr` or `vbic` immediate as the assembler writes it:
+    /// the element for `.i8`, `.i16` and `.i32`, the 64 bits for `.i64`, as a signed number), `float_bits` (the IEEE
+    /// bit pattern of a `vmov.f32` or VFP `vmov` immediate) and `fraction_bits` (the number of fraction bits of a
+    /// `vcvt` between floating point and fixed point) More AArch64 meanings: `bitmask_immediate` (a logical
+    /// immediate, decoded from `N:immr:imms` to the mask at the width of the register, as a signed number for a 64-bit
+    /// register), `shift_amount` also for shifted-register operands (with `shift` `lsl`, `lsr`, `asr` or `ror`), for
+    /// the `lsl`, `lsr` and `asr` aliases of the bit-field moves and for the `lsl` of `movz`, `movn` and `movk`,
+    /// `extend_amount` for extended-register operands (`shift` is then the extend kind, `uxtb` to `sxtx`), `condition`
+    /// (0 to 15 with `value_name` `eq` to `nv`), `nzcv` (the flags a failed `ccmp` sets), `bitfield_lsb` with
+    /// `value_width` and `bitfield_width` (of `ubfx`, `sbfx`, `bfi`, `bfxil`, `ubfiz`, `sbfiz`, `bfc` and the extension
+    /// aliases), `modified_immediate` and `float_bits` for vector and scalar immediates (the bit pattern for `fmov`),
+    /// and `system_register` (the 16-bit encoding that LLVM keeps: bit 15 set, then op0 - 2, op1, CRn, CRm and op2 in
+    /// 1, 3, 4, 4 and 3 bits, with the register's name in `value_name`).
+    bool has_value = false;
+    int64_t value = 0;
+    std::string value_meaning;
+    /// For the meaning `bitfield_lsb`: the width of the bit field in bits.
+    int64_t value_width = 0;
+    /// The name of the value where it has one: the condition code of `condition` (`ne`, `hs`, `lo`) and the system
+    /// register of `system_register` (`tpidr_el0`; empty where LLVM knows no name and the generic `s3_3_c4_c5_6` is
+    /// printed).
+    std::string value_name;
+    /// For a shifted operand: the shift (`lsl`, `lsr`, `asr`, `ror`, `rrx`), empty otherwise.
+    std::string shift;
 };
 
 /// @brief A register that the instruction reads or writes.
@@ -103,7 +142,8 @@ struct MemoryAccess {
     int64_t scale = 1;
     /// The constant part of the address, already multiplied by LLVM's immediate scale where the encoding scales it.
     int64_t displacement = 0;
-    /// How the index register is extended before it is added (`uxtw`, `sxtw`, `lsl`), empty if it is not.
+    /// How the index register is extended before it is added (`uxtw`, `sxtw`, `lsl`, and `uxtb` for the byte index of
+    /// x86 `xlatb`), empty if it is not.
     std::string index_extend;
     /// A shift applied to the index register, in bits. For `ldr x0, [x1, x2, lsl #3]` this is 3 and `scale` is 8.
     uint32_t index_shift = 0;
@@ -117,8 +157,54 @@ struct MemoryAccess {
     /// accesses whose size depends on a run-time vector length.
     uint32_t width_bytes = 0;
     /// Where `width_bytes` came from: `opcode` (LLVM's opcode name), `printer` (the instruction printer's size
-    /// keyword), `operand` (the register or operand type), `list` (a register list) or empty when unknown.
+    /// keyword), `operand` (the register or operand type), `list` (a register list), `element` (the element size of a
+    /// NEON lane or replicating access times the number of registers of the structure), `first_word` (an ARM
+    /// coprocessor transfer, whose extent the coprocessor decides: the width is that of its first word),
+    /// `size_register` (the byte count of an AArch64 memory copy or set is in a register, the operand with the role
+    /// `size`, and `width_bytes` is 0), `dczid_block` (the block of an AArch64 `dc zva`, `dc gva` or `dc gzva`, whose
+    /// size the system register DCZID_EL0 gives, and `width_bytes` is 0) or empty when unknown.
     std::string width_source;
+    /// The constant that writeback adds to the base register, in bytes and signed, when `writeback` is not `None` and
+    /// the amount is known. For `PreIndex` it is the displacement. For `PostIndex` it is the decoded post-index
+    /// immediate (`ldr x0, [x1], #8` gives 8, `ldr r0, [r1], #-4` gives -4, a NEON `vld1.8 {d0}, [r0]!` or an AArch64
+    /// `ld1 {v0.16b}, [x0], #16` gives the size of the transfer). For load- and store-multiple it is the size of the
+    /// block, negative for DA and DB, `push` and the descending forms. It stays unset when the base is updated by a
+    /// register (the operand with the role `writeback_offset`).
+    bool has_writeback_offset = false;
+    int64_t writeback_offset = 0;
+    /// The index register of an ARM access (`ldr r0, [r1, -r2]`, `ldr r0, [r1], -r2`, `ldrh r0, [r1], -r2`) is
+    /// subtracted. `scale` is -1 as well when the index is part of the address; for a post-indexed access the register
+    /// is the operand with the role `writeback_offset`, no index of the access, and this flag gives its sign.
+    bool index_subtract = false;
+    /// The access works on the allocation tags of the 16-byte granules in `width_bytes`, and not on the data
+    /// (AArch64 `stg`, `st2g`, `ldg`). `stgp` writes data and a tag, and `stzg` and `stz2g` write zero data and tags:
+    /// they are ordinary writes, and this is false for them.
+    bool allocation_tags_only = false;
+    /// The extent of the access depends on the run-time vector length (SVE and SME contiguous loads and stores). It
+    /// is at most `vl_unit_count` units of `VL / vl_unit_divisor` bytes, fewer when predicate lanes are inactive, and
+    /// `width_bytes` is 0. `ld1b {z0.s}, p0/z, [x0]` has the divisor 4 (a quarter of a vector is read), `ld2w` has
+    /// the count 2, and `ldr z0, [x0]` the divisor 1 and count 1. `ldr p0, [x0]` has the divisor 8: a predicate is a
+    /// vector length divided by eight bits.
+    bool vl_scaled = false;
+    uint32_t vl_unit_divisor = 1;
+    uint32_t vl_unit_count = 1;
+    /// `displacement` counts the units of the vector length (`[x0, #3, mul vl]` gives 3, and `[x0, #-8, mul vl]` of a
+    /// two-vector `ld1b` gives -8): the byte displacement is `displacement * VL / vl_unit_divisor`. It is not in
+    /// bytes, and this library does not fake a byte value for it. Only an SVE or SME immediate offset sets it.
+    bool displacement_in_vl_units = false;
+    /// Each active element of a vector makes its own access (SVE gathers, scatters and prefetches: `ld1w {z0.s}, p0/z,
+    /// [x1, z2.s, uxtw #2]`, `st1d {z0.d}, p0, [z1.d, #16]`, `ldnt1b {z0.d}, p0/z, [z1.d, x2]`). The address of
+    /// element i is the base plus the index plus the displacement, where `base_is_vector` says that the base is element
+    /// i of the vector register in `base`, and `index_is_vector` that the index is element i of the vector register in
+    /// `index` (extended by `index_extend`, `uxtw` or `sxtw` for 32-bit elements, and shifted by `index_shift`). The
+    /// elements are `element_container_bytes` wide (4, 8 or 16), so at most VL / `element_container_bytes` elements
+    /// are accessed, those whose governing predicate lane is active. `width_bytes` is the size of one element's access
+    /// (0 for a prefetch), and not the total, which is at most the number of elements times it. `vl_scaled` is not
+    /// set for these accesses.
+    bool element_addressed = false;
+    bool base_is_vector = false;
+    bool index_is_vector = false;
+    uint32_t element_container_bytes = 0;
     /// The base is the program counter (`[rip + 8]`, `ldr x0, #16`, `ldr r0, [pc, #8]`).
     bool pc_relative = false;
     /// The access has an absolute address that does not depend on a register, or the PC-relative address was resolved.

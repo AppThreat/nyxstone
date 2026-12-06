@@ -134,6 +134,30 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
             out.is_branch = true;
         }
     }
+    // `dins`, `dinsm` and `dinsu` replace a field of rt and keep the other bits, so they read rt (MIPS64 manual,
+    // DINS). LLVM's descriptor of INS carries a tied source operand for that, and the descriptors of these do not.
+    if (name_in(name, { "DINS", "DINSM", "DINSU" }) && ctx.is_reg(0)) {
+        add_register(out.regs_read, ctx.regs.get(ctx.reg_id(0)), false);
+    }
+    // `jalr rd, rs` writes the return address to its explicit rd, and to nothing else (MIPS32 manual, JALR): LLVM's
+    // implicit definition of $ra is wrong whenever rd is some other register, and with rd = $zero the instruction is
+    // a plain indirect jump, `jr rs` (on release 6 `jr` is this encoding).
+    if (name.starts_with("JALR") && ctx.desc.getNumDefs() == 1 && ctx.is_reg(0)) {
+        remove_implicit_register(out.regs_written, ctx.regs.find("RA"));
+        remove_implicit_register(out.regs_written, ctx.regs.find("RA_64"));
+        const llvm::StringRef rd = ctx.regs.info().getName(ctx.reg_id(0));
+        if (rd == "ZERO" || rd == "ZERO_64") {
+            out.is_call = false;
+            out.is_branch = true;
+            out.is_indirect_branch = true;
+            note_target_code(out, "flag:call");
+        } else if (!out.is_call) {
+            // The `.hb` forms (hazard barrier) link too, but LLVM's tables do not flag them as calls (MIPS32 manual,
+            // JALR.HB: GPR[rd] receives the return address).
+            out.is_call = true;
+            note_target_code(out, "flag:call");
+        }
+    }
     // `jr $ra` is the return, and LLVM has a separate pseudo-instruction for it that the disassembler never makes.
     if (!out.is_return && (name.starts_with("JR") || name.starts_with("JALR")) && !name.starts_with("JRADD")) {
         bool reads_ra = false;
@@ -207,7 +231,7 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         out.memory.push_back(std::move(access));
         return;
     }
-    if (ctx.name.ends_with("XC1") && operand_total == 3 && ctx.is_reg(1) && ctx.is_reg(2)) {
+    if (ctx.name.find("XC1") != llvm::StringRef::npos && operand_total == 3 && ctx.is_reg(1) && ctx.is_reg(2)) {
         // Indexed floating-point loads and stores: the data register, the base and the index, none of them typed.
         access.base = ctx.regs.get(ctx.reg_id(1));
         access.index = ctx.regs.get(ctx.reg_id(2));
