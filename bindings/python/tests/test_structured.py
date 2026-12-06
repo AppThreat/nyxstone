@@ -886,6 +886,72 @@ def test_x86_64_bit_writes_keep_clears_upper():
     assert mov.regs_written[0].clears_upper is True
 
 
+# ------------------------------------------------------------------------------------------------------------
+# Fixes after the blint review of 0.3.1 (blint issue 358). The bytes are the review's. Each expected value is
+# from the architecture manual or the LLVM target description named in the comment, or from llvm-objdump 23.
+
+
+def kinds(insn):
+    return insn.kind.name
+
+
+def test_mips_jalr_with_rd_zero_is_a_jump_that_writes_nothing():
+    # MIPS32 manual, JALR: "rd = 0" gives GPR[rd] <- return_addr with $zero discarding it, so the instruction is
+    # `jr rs` and writes no register; on release 6 `jr` is this encoding. Bytes are jalr $zero, $25 and
+    # jalr $zero, $ra, little endian; llvm-objdump prints `jr $25` and `jr $ra`.
+    (jump,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "09002003")
+    assert jump.assembly == "jr $25"
+    assert jump.kind == InstructionKind.IndirectBranch
+    assert not jump.is_call
+    assert regs(jump.regs_read) == {"$25"}
+    assert regs(jump.regs_written) == set()
+    (ret,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "0900e003")
+    assert ret.kind == InstructionKind.Return
+    assert not ret.is_call
+    assert regs(ret.regs_written) == set()
+
+
+def test_mips_jalr_with_another_rd_writes_that_register_only():
+    # MIPS32 manual, JALR: GPR[rd] <- return_addr. `jalr $4, $25` writes $4 and not $ra.
+    (call,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "09202003")
+    assert call.assembly == "jalr $4, $25"
+    assert call.kind == InstructionKind.IndirectCall
+    assert regs(call.regs_written) == {"$4"}
+    assert all(not entry.implicit for entry in call.regs_written)
+    # `jalr $25` is jalr $ra, $25.
+    (plain,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "09f82003")
+    assert regs(plain.regs_written) == {"$ra"}
+
+
+def test_mips_dins_reads_rt_like_ins():
+    # MIPS64 manual, DINS: GPR[rt] <- GPR[rt] with the field replaced, so rt is read. Bytes: dins $2, $3, 4, 8, and
+    # the same word with the INS function code (ins $2, $3, 4, 8) for comparison.
+    (dins,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0759627c")
+    assert dins.assembly == "dins $2, $3, 4, 8"
+    assert regs(dins.regs_read) == {"$2", "$3"}
+    (ins,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0459627c")
+    assert regs(ins.regs_read) == {"$2", "$3"}
+
+
+def test_mips_rdhwr_names_the_hardware_register():
+    # MIPS32 manual, RDHWR: rd names a hardware register, not a general register. LLVM's MipsRegisterInfo.td has
+    # HWR29 for `rdhwr $3, $29`, and it is the register that the instruction reads.
+    (rdhwr,) = decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "3be8037c")
+    (hwr,) = [entry for entry in rdhwr.regs_read]
+    assert hwr.reg.name == "HWR29"
+    assert regs(rdhwr.regs_written) == {"$3"}
+
+
+def test_mips_indexed_double_loads_and_stores_are_decomposed():
+    # MIPS64 manual, LDXC1 and SDXC1: the address is GPR[base] + GPR[index], and 8 bytes move. Bytes: ldxc1 $f0,
+    # $5($6) and sdxc1 $f0, $5($6), the same layout as the word forms lwxc1 and swxc1.
+    (ldxc1,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0100c54c")
+    assert ldxc1.memory_incomplete is False
+    assert shape(access(ldxc1)) == ("Read", "$6", "$5", 1, 0, 8, "None_")
+    (sdxc1,) = decode("mips64el-linux-gnu", "+mips64r2", 0x1000, "0900c54c")
+    assert sdxc1.memory_incomplete is False
+    assert shape(access(sdxc1)) == ("Write", "$6", "$5", 1, 0, 8, "None_")
+
 
 if __name__ == "__main__":
     failures = 0
