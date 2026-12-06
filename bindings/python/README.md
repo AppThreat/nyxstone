@@ -180,7 +180,9 @@ ARM `bl`, `blx` and `svc` read no stack pointer. An AArch64 instruction with con
 (`condition_always`). The FPCR read and FPSR write cover every floating-point arithmetic, compare, convert and round
 opcode family (`fpsr_flags`), and the Advanced SIMD saturating integer instructions write FPSR only (`fpsr_qc`, the
 QC flag). `vg` is listed for the SVE instructions whose result depends on the vector length (`rdvl`, `addvl`, `cnt*`,
-`ptrue`) and not for `addsvl`, `addspl` or the constant forms of `mov`, `fmov` and `index` (`no_vector_length`). The x86 `ud0`, `ud1` and `ud2` raise #UD at decode: they have no memory access
+`ptrue`) and not for `addsvl`, `addspl` or the constant forms of `mov`, `fmov` and `index` (`no_vector_length`). MIPS floating-point arithmetic,
+conversion, rounding and compare instructions list `$31` (FCSR) as written and implicit (`fcsr_flags`), because they can
+raise an IEEE exception; the conversions to integer do not read it. The RISC-V Zicbop prefetches have direction `None`. The x86 `ud0`, `ud1` and `ud2` raise #UD at decode: they have no memory access
 and no load or store flag even with a memory-form ModRM byte, and the base and index registers are not read.
 `memory_incomplete` is set when an opcode loads or stores and this library does not decompose its address. The
 zero register (`xzr`, MIPS `$zero`, RISC-V `x0`) and x86's `eiz` never appear in the register lists. `structured_to_dict`

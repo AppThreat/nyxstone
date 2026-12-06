@@ -2552,6 +2552,32 @@ def test_arm_calls_and_svc_read_no_stack_pointer():
     for code in ("f047", "00f000f8"):
         assert "sp" not in regs(thumb(code).regs_read), code
 
+def test_mips_fp_arithmetic_conversions_and_compares_write_fcsr():
+    # Floating-point arithmetic, conversions, truncations, roundings and compares can raise an IEEE exception and so set
+    # the Cause and Flags fields of FCSR (MIPS32 Architecture, Floating Point Exceptions of ADD.fmt, CVT.fmt, TRUNC.fmt,
+    # C.cond.fmt, CMP.cond.fmt); ABS, NEG, MOV and CLASS raise none. The conversions to integer round in a fixed direction
+    # and read no FCSR. Bytes (mipsel): add.s (00080246), cvt.s.d (20102046), trunc.w.s (0d080046), round.w.d (0c102046),
+    # c.eq.s (32000146), mov.s (06080046), abs.s (05080046); R6 cmp.eq.s (02088246), rint.s (1a080046), class.s (1b080046).
+    for code in ("00080246", "20102046", "0d080046", "0c102046", "32000146"):
+        assert "$31" in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, code)[0].regs_written}, code
+    trunc = decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, "0d080046")[0]
+    assert "$31" not in {e.reg.asm_name for e in trunc.regs_read}
+    assert "$31" in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, "00080246")[0].regs_read}
+    for code in ("06080046", "05080046"):
+        assert "$31" not in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, code)[0].regs_written}
+    for code in ("02088246", "1a080046"):
+        assert "$31" in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r6,+fp64", 0, code)[0].regs_written}
+    assert "$31" not in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r6,+fp64", 0, "1b080046")[0].regs_written}
+
+
+def test_riscv_prefetch_hints_access_no_memory():
+    # PREFETCH.I, PREFETCH.R and PREFETCH.W are hints that name an address and access no memory architecturally (Zicbop
+    # specification). Bytes: prefetch.i 0(a0) (13600500), prefetch.r 32(a0) (13601502), prefetch.w 64(a0) (13603504);
+    # cbo.clean 0(a0) (0f201500) stays a Write.
+    for code in ("13600500", "13601502", "13603504"):
+        assert access(decode("riscv64-linux-gnu", "+m,+a,+f,+d,+c,+zicbop", 0, code)[0]).direction.name == "None_", code
+    assert access(decode("riscv64-linux-gnu", "+m,+a,+f,+d,+c,+zicbom", 0, "0f201500")[0]).direction.name == "Write"
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
