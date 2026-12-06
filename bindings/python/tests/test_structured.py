@@ -2684,6 +2684,17 @@ def test_aarch64_writeback_base_that_is_also_transferred_is_unpredictable():
     for code in ("e18f00f8", "218c00fc", "418c40f8", "610881a9"):
         assert not decode(A64, A64_FEATURES, 0x1000, code)[0].unpredictable, code
 
+def test_x86_rex_w_overrides_the_operand_size_prefix_for_state_images():
+    # REX.W selects a 64-bit operand size and overrides 0x66, so the FNSAVE image is 108 bytes and the FNSTENV image 28
+    # (Intel SDM Vol. 2, 2.2.1.2); with 0x66 alone they are 94 and 14. A REX prefix followed by a legacy prefix is ignored,
+    # so 48 66 keeps the 16-bit size. REX2.W (bit 3 of the byte after 0xD5) acts the same way. Bytes: fnsave [rcx] with
+    # 66 (66dd31), 66 48 (6648dd31), 48 66 (4866dd31), fnstenv with 66 (66d931) and 66 48 (6648d931), and 66 d5 08 (REX2.W) /
+    # 66 d5 00 (dd31).
+    def width(features, code):
+        return access(decode("x86_64-linux-gnu", features, 0x1000, code)[0]).width_bytes
+    assert [width("", c) for c in ("66dd31", "6648dd31", "4866dd31", "66d931", "6648d931")] == [94, 108, 94, 14, 28]
+    assert width("+egpr,+ndd", "66d508dd31") == 108 and width("+egpr,+ndd", "66d500dd31") == 94
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
