@@ -1526,6 +1526,11 @@ def test_arm_post_index_offsets_are_decoded():
     assert access(arm("0400b1e4")).writeback_offset == 4
     assert access(arm("f20011e0")).has_writeback_offset is False
 
+def bytes_of(text):
+    """The ARM encoding of one instruction, assembled by Nyxstone itself."""
+    return bytes(Nyxstone("armv7-unknown-linux-gnueabihf", features=ARM_NEON).assemble(text, 0x1000)).hex()
+
+
 def _implicit(entries, name):
     return [e.implicit for e in entries if e.reg.asm_name == name]
 
@@ -1583,6 +1588,66 @@ def test_arm_pre_index_and_block_transfers_report_writeback_offsets():
     assert access(arm("d30071e1")).writeback_offset == -3
     assert access(arm("0221b3ed")).writeback_offset == 8
     assert access(arm("060020e8")).writeback_offset == -8
+
+
+def _values(insn):
+    return [(op.value, op.value_meaning, op.shift) for op in insn.operands if op.has_value]
+
+
+def test_thumb_shift_by_32_and_scaled_stack_offsets_are_decoded():
+    # LSR and ASR (immediate) encode a shift by 32 as imm5 = 0 (Arm ARM, ASR (immediate), LSR (immediate)). ADD (SP plus
+    # immediate) T1 and T2 and SUB (SP minus immediate) T1 hold imm8 or imm7 as a number of words. Bytes: asrs r0, r1,
+    # #32; lsrs r0, r1, #32; asr.w r0, r1, #32; add r0, sp, #8; add sp, #8; sub sp, #8.
+    assert _values(thumb("0810")) == [(32, "shift_amount", "asr")]
+    assert _values(thumb("0808")) == [(32, "shift_amount", "lsr")]
+    assert _values(thumb("4fea2100")) == [(32, "shift_amount", "asr")]
+    for text in ("02a8", "02b0", "82b0"):
+        assert _values(thumb(text)) == [(8, "byte_offset", "")]
+
+
+def test_arm_saturation_bit_field_pack_and_extend_fields_are_decoded():
+    # SSAT saturates to sat_imm + 1 bits, USAT to sat_imm bits, with an optional LSL or ASR of the source, ASR #0 meaning
+    # 32; BFC and BFI take lsb and msb, SBFX and UBFX lsb and widthm1; PKHTB shifts right, ASR #0 meaning 32; the
+    # extensions rotate by rotate * 8 (Arm ARM, SSAT, USAT, BFC, BFI, SBFX, UBFX, PKHBT, SXTB and UXTAB). Bytes: ssat r0,
+    # #8, r1, asr #3; usat r0, #8, r1, lsl #3; bfi r0, r1, #4, #8; ubfx r0, r1, #4, #8; pkhtb r0, r1, r2, asr #32; uxtab
+    # r0, r1, r2, ror #16.
+    assert _values(arm(bytes_of("ssat r0, #8, r1, asr #3"))) == [(8, "saturate_width", ""), (3, "shift_amount", "asr")]
+    assert _values(arm(bytes_of("usat r0, #8, r1, lsl #3"))) == [(8, "saturate_width", ""), (3, "shift_amount", "lsl")]
+    bfi = arm(bytes_of("bfi r0, r1, #4, #8"))
+    assert _values(bfi) == [(4, "bitfield_lsb", "")] and bfi.operands[3].value_width == 8
+    ubfx = arm(bytes_of("ubfx r0, r1, #4, #8"))
+    assert _values(ubfx) == [(4, "bitfield_lsb", ""), (8, "bitfield_width", "")] and ubfx.operands[2].value_width == 8
+    assert _values(arm(bytes_of("pkhtb r0, r1, r2, asr #32"))) == [(32, "shift_amount", "asr")]
+    assert _values(arm(bytes_of("uxtab r0, r1, r2, ror #16"))) == [(16, "rotation", "ror")]
+
+
+def test_arm_coprocessor_fields_are_decoded():
+    # MCR, MRC and CDP carry coproc, opc1, CRn, CRm and opc2 (CDP: opc1, CRd, CRn, CRm, opc2); MRRC and MCRR carry coproc,
+    # opc1 and CRm (Arm ARM, MCR, MRC, CDP, MRRC). Bytes: mrc p15, #1, r0, c2, c3, #4; cdp p7, #1, c2, c3, c4, #5; mrrc p15,
+    # #3, r0, r1, c2.
+    assert [v[:2] for v in _values(arm(bytes_of("mrc p15, #1, r0, c2, c3, #4")))] == [
+        (15, "coprocessor"), (1, "coprocessor_opcode"), (2, "coprocessor_register"), (3, "coprocessor_register"),
+        (4, "coprocessor_opcode")]
+    assert [v[1] for v in _values(arm(bytes_of("cdp p7, #1, c2, c3, c4, #5")))] == [
+        "coprocessor", "coprocessor_opcode", "coprocessor_register", "coprocessor_register", "coprocessor_register",
+        "coprocessor_opcode"]
+    assert [v[:2] for v in _values(arm(bytes_of("mrrc p15, #3, r0, r1, c2")))] == [
+        (15, "coprocessor"), (3, "coprocessor_opcode"), (2, "coprocessor_register")]
+
+
+def test_arm_neon_immediates_and_fraction_bits_are_decoded():
+    # AdvSIMDExpandImm (Arm ARM, VMOV (immediate)): cmode 0010 shifts imm8 left by 8 and 1100 shifts it left by 8 with ones
+    # below; op = 1, cmode = 1110 expands each bit of imm8 to a byte. VMOV.F32 uses VFPExpandImm, 1.5f being 0x3fc00000 and
+    # 1.5 being 0x3ff8000000000000. VCVT with fixed point has fbits fraction bits, the VFP forms hold size - fbits.
+    assert _values(arm(bytes_of("vmov.i32 q0, #0x1200")))[0][:2] == (0x1200, "modified_immediate")
+    assert _values(arm(bytes_of("vmov.i32 q0, #0x12ff")))[0][:2] == (0x12FF, "modified_immediate")
+    assert _values(arm(bytes_of("vmvn.i32 d0, #0x12ff")))[0][:2] == (0x12FF, "modified_immediate")
+    value, meaning, _ = _values(arm(bytes_of("vmov.i64 d0, #0xff00ff00ff00ff00")))[0]
+    assert meaning == "modified_immediate" and value & 0xFFFFFFFFFFFFFFFF == 0xFF00FF00FF00FF00
+    assert _values(arm(bytes_of("vmov.f32 d0, #1.5")))[0][:2] == (0x3FC00000, "float_bits")
+    assert _values(arm(bytes_of("vmov.f64 d0, #1.5")))[0][:2] == (0x3FF8000000000000, "float_bits")
+    for text in ("vcvt.f32.s32 q0, q1, #4", "vcvt.f32.s32 s0, s0, #4", "vcvt.s16.f32 s0, s0, #4"):
+        assert _values(arm(bytes_of(text))) == [(4, "fraction_bits", "")], text
 
 
 def test_arm_neon_structure_forms_list_every_register_with_their_width():

@@ -86,10 +86,23 @@ struct StructuredOperand {
     /// and `lsr #32` as 32 and `ror #0` as `rrx` with 1, also for the shift of a memory index), `coprocessor` and
     /// `coprocessor_register` (the coprocessor number and the register `CRd` of an ARM `ldc`, `stc`, `ldc2` or `stc2`,
     /// which LLVM gives as plain numbers although no general register is meant) or `coprocessor_option` (the option
-    /// of the unindexed `ldc p5, c6, [r2], {5}` form).
+    /// of the unindexed `ldc p5, c6, [r2], {5}` form). More ARM and Thumb meanings: `shift_amount` also for the shift
+    /// of `asr`, `lsr` (a field of zero meaning 32), `ssat`, `usat` and `pkh`, with the shift kind in `shift`;
+    /// `byte_offset` (the word count of `add r0, sp, #imm`, `add sp, #imm` and `sub sp, #imm` as bytes);
+    /// `saturate_width` (the number of bits `ssat` and `usat` saturate to); `bitfield_lsb` and `bitfield_width` (of
+    /// `bfc`, `bfi`, `sbfx` and `ubfx`: `bfc` and `bfi` have one operand for both, with the width in `value_width`);
+    /// `rotation` (the rotation in bits of `sxtb`, `uxth` and the other extensions, with `shift` of `ror`);
+    /// `coprocessor`, `coprocessor_opcode` and `coprocessor_register` (the fields of `mcr`, `mrc`, `cdp`, `mcrr`,
+    /// `mrrc` and their `2` forms: the number, the opcode fields and the registers `CRn`, `CRm` and `CRd`);
+    /// `modified_immediate` (the value of a NEON `vmov`, `vmvn`, `vorr` or `vbic` immediate as the assembler writes it:
+    /// the element for `.i8`, `.i16` and `.i32`, the 64 bits for `.i64`, as a signed number), `float_bits` (the IEEE
+    /// bit pattern of a `vmov.f32` or VFP `vmov` immediate) and `fraction_bits` (the number of fraction bits of a
+    /// `vcvt` between floating point and fixed point).
     bool has_value = false;
     int64_t value = 0;
     std::string value_meaning;
+    /// For the meaning `bitfield_lsb`: the width of the bit field in bits.
+    int64_t value_width = 0;
     /// For a shifted operand: the shift (`lsl`, `lsr`, `asr`, `ror`, `rrx`), empty otherwise.
     std::string shift;
 };

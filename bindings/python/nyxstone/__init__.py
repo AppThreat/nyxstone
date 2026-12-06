@@ -84,6 +84,7 @@ def structured_to_dict(insn: "StructuredInstruction") -> dict:
                 "memory_index": op.memory_index if op.memory_index >= 0 else None,
                 "value": op.value if op.has_value else None,
                 "value_meaning": op.value_meaning or None,
+                "value_width": op.value_width if op.value_meaning == "bitfield_lsb" else None,
                 "shift": op.shift or None,
             }
             for op in insn.operands

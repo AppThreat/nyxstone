@@ -150,7 +150,11 @@ Each result carries:
 - for an immediate operand whose LLVM encoding packs fields, `value` and `value_meaning`: `rotated_immediate` (an ARM
   modified immediate, decoded to the 32-bit number), `shift_amount` with `shift` (the decoded shift of an ARM register
   operand, where `lsr #32` and `asr #32` are 32 and `rrx` is 1), and for `ldc`, `stc`, `ldc2` and `stc2`
-  `coprocessor`, `coprocessor_register` and `coprocessor_option`;
+  `coprocessor`, `coprocessor_register` and `coprocessor_option`. The same fields give, for ARM and Thumb, the shift of
+  `asr`, `lsr`, `ssat`, `usat` and `pkh` (`shift_amount`), `byte_offset` for the stack-pointer adds and subtracts,
+  `saturate_width`, `bitfield_lsb` (with `value_width` for `bfc` and `bfi`) and `bitfield_width`, `rotation` for the
+  extensions, `coprocessor_opcode` and the register fields of `mcr`, `mrc`, `cdp`, `mcrr` and `mrrc`,
+  `modified_immediate` and `float_bits` for NEON and VFP immediates, and `fraction_bits` for fixed-point `vcvt`;
 - for 32-bit ARM the condition code and the position in a Thumb IT block, and for MIPS whether the instruction sits in
   a delay slot;
 - `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so

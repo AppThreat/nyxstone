@@ -328,6 +328,8 @@ namespace {
 
     // The status-register facts that LLVM's tables leave out or get wrong, and the decoded values of packed
     // immediates.
+    void decode_field_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb);
+
     void decode_registers_and_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
     {
         const unsigned cpsr = ctx.regs.find("CPSR");
@@ -392,6 +394,221 @@ namespace {
             }
             set_value(out, static_cast<unsigned>(shifted), amount, "shift_amount", shift);
         }
+        decode_field_values(ctx, out, bare, thumb);
+    }
+
+    // The index of the last immediate operand that is no predicate, -1 for none.
+    int last_value_immediate(const Context& ctx)
+    {
+        int found = -1;
+        for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+            const llvm::MCOperandInfo* info = ctx.operand_info(index);
+            if (ctx.is_imm(index) && (info == nullptr || !info->isPredicate())) {
+                found = static_cast<int>(index);
+            }
+        }
+        return found;
+    }
+
+    // The immediates that are no predicate, in operand order.
+    std::vector<unsigned> value_immediates(const Context& ctx)
+    {
+        std::vector<unsigned> found;
+        for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+            const llvm::MCOperandInfo* info = ctx.operand_info(index);
+            if (ctx.is_imm(index) && (info == nullptr || !info->isPredicate())) {
+                found.push_back(index);
+            }
+        }
+        return found;
+    }
+
+    // VFPExpandImm of the Arm ARM: the 8-bit immediate as the bit pattern of a single-precision or double-precision
+    // number.
+    uint64_t vfp_expand_immediate(uint64_t imm8, bool is_double)
+    {
+        const uint64_t sign = (imm8 >> 7) & 1;
+        const uint64_t exp_top = ((imm8 >> 6) & 1) == 0 ? 1 : 0;
+        const uint64_t replicated = ((imm8 >> 6) & 1) != 0 ? (is_double ? 0xff : 0x1f) : 0;
+        const uint64_t mid = (imm8 >> 4) & 3;
+        const uint64_t frac = imm8 & 0xf;
+        if (is_double) {
+            return (sign << 63) | (((exp_top << 10) | (replicated << 2) | mid) << 52) | (frac << 48);
+        }
+        return (sign << 31) | (((exp_top << 7) | (replicated << 2) | mid) << 23) | (frac << 19);
+    }
+
+    // AdvSIMDExpandImm of the Arm ARM for the packed `op:cmode:imm8` operand of the NEON modified immediates, as the
+    // assembler writes it: the element of 8, 16 or 32 bits, or the 64 bits of `vmov.i64`. A `cmode` of 0xf is the
+    // single-precision value of VFPExpandImm, as its bit pattern.
+    int64_t neon_modified_immediate(int64_t packed, bool& is_float)
+    {
+        const uint64_t imm8 = static_cast<uint64_t>(packed) & 0xff;
+        const unsigned cmode = static_cast<unsigned>(packed >> 8) & 0xf;
+        const bool op = ((packed >> 12) & 1) != 0;
+        is_float = false;
+        switch (cmode >> 1) {
+        case 0:
+            return static_cast<int64_t>(imm8);
+        case 1:
+            return static_cast<int64_t>(imm8 << 8);
+        case 2:
+            return static_cast<int64_t>(imm8 << 16);
+        case 3:
+            return static_cast<int64_t>(imm8 << 24);
+        case 4:
+            return static_cast<int64_t>(imm8);
+        case 5:
+            return static_cast<int64_t>(imm8 << 8);
+        case 6:
+            return (cmode & 1) == 0 ? static_cast<int64_t>((imm8 << 8) | 0xff)
+                                    : static_cast<int64_t>((imm8 << 16) | 0xffff);
+        default:
+            break;
+        }
+        if ((cmode & 1) == 0) {
+            if (!op) {
+                return static_cast<int64_t>(imm8);
+            }
+            uint64_t bytes = 0;
+            for (unsigned bit = 0; bit < 8; ++bit) {
+                bytes |= ((imm8 >> bit) & 1) != 0 ? (0xffULL << (bit * 8)) : 0;
+            }
+            return static_cast<int64_t>(bytes);
+        }
+        is_float = true;
+        return static_cast<int64_t>(vfp_expand_immediate(imm8, false));
+    }
+
+    // The immediate fields that LLVM keeps as plain or packed numbers: shifts of zero that mean 32, the scaled stack
+    // offsets, saturation widths, bit fields, rotations, coprocessor fields, NEON modified immediates and the number of
+    // fraction bits (Arm ARM, descriptions of the instructions).
+    void decode_field_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
+    {
+        const std::vector<unsigned> immediates = value_immediates(ctx);
+        const int last = last_value_immediate(ctx);
+
+        // LSR #0 and ASR #0 of the 16-bit and the wide Thumb encodings stand for a shift by 32 (Arm ARM, ASR and LSR
+        // (immediate), imm5 of zero).
+        if (name_in(ctx.name, { "tASRri", "tLSRri", "t2ASRri", "t2LSRri" }) && last >= 0) {
+            const bool asr = ctx.name.contains("ASR");
+            const int64_t amount = ctx.imm(static_cast<unsigned>(last));
+            set_value(out, static_cast<unsigned>(last), amount == 0 ? 32 : amount, "shift_amount", asr ? "asr" : "lsr");
+        } else if (name_in(ctx.name, { "tLSLri", "t2LSLri", "t2RORri" }) && last >= 0) {
+            set_value(out, static_cast<unsigned>(last), ctx.imm(static_cast<unsigned>(last)), "shift_amount",
+                ctx.name.contains("LSL") ? "lsl" : "ror");
+        }
+        // `add r0, sp, #imm` and `add sp, #imm`, `sub sp, #imm` count words (Arm ARM, ADD (SP plus immediate), T1 and
+        // T2, and SUB (SP minus immediate), T1).
+        if (name_in(ctx.name, { "tADDrSPi", "tADDspi", "tSUBspi" }) && last >= 0) {
+            set_value(out, static_cast<unsigned>(last), ctx.imm(static_cast<unsigned>(last)) * 4, "byte_offset");
+        }
+        // SSAT saturates to imm5 + 1 bits and USAT to imm5 bits (Arm ARM, SSAT and USAT). The optional shift of the
+        // register has the kind in bit 5.
+        const bool signed_saturate = name_in(bare, { "SSAT", "SSAT16" });
+        if ((signed_saturate || name_in(bare, { "USAT", "USAT16" })) && immediates.size() >= 1) {
+            set_value(out, immediates[0], ctx.imm(immediates[0]) + (signed_saturate ? 1 : 0), "saturate_width");
+            if (immediates.size() >= 2 && !bare.ends_with("16")) {
+                const int64_t packed = ctx.imm(immediates[1]);
+                const bool asr = (packed & 32) != 0;
+                int64_t amount = packed & 31;
+                if (asr && amount == 0) {
+                    amount = 32;
+                }
+                set_value(out, immediates[1], amount, "shift_amount", asr ? "asr" : "lsl");
+            }
+        }
+        // BFC and BFI keep the inverted mask of the field in one operand, and SBFX and UBFX the lsb and the width
+        // less one in two (Arm ARM, BFC, BFI, SBFX, UBFX).
+        if (name_in(bare, { "BFC", "BFI" }) && last >= 0) {
+            const uint32_t inverted = ~static_cast<uint32_t>(ctx.imm(static_cast<unsigned>(last)));
+            if (inverted != 0) {
+                const unsigned lsb = static_cast<unsigned>(llvm::countr_zero(inverted));
+                set_value(out, static_cast<unsigned>(last), lsb, "bitfield_lsb");
+                out.operands[static_cast<unsigned>(last)].value_width = static_cast<unsigned>(llvm::popcount(inverted));
+            }
+        } else if (name_in(bare, { "SBFX", "UBFX" }) && immediates.size() >= 2) {
+            const int64_t lsb = ctx.imm(immediates[0]);
+            const int64_t width = ctx.imm(immediates[1]) + 1;
+            set_value(out, immediates[0], lsb, "bitfield_lsb");
+            out.operands[immediates[0]].value_width = width;
+            set_value(out, immediates[1], width, "bitfield_width");
+        }
+        // PKHBT shifts the second register left and PKHTB right, a right shift by zero meaning 32 (Arm ARM, PKHBT,
+        // PKHTB).
+        if (name_in(bare, { "PKHBT", "PKHTB" }) && last >= 0) {
+            const bool tb = bare == "PKHTB";
+            int64_t amount = ctx.imm(static_cast<unsigned>(last));
+            if (tb && amount == 0) {
+                amount = 32;
+            }
+            set_value(out, static_cast<unsigned>(last), amount, "shift_amount", tb ? "asr" : "lsl");
+        }
+        // The extension instructions rotate the register by 0, 8, 16 or 24 bits before they extend (Arm ARM, SXTB,
+        // SXTAB, UXTH and the others). The 16-bit Thumb forms have no rotation operand.
+        if (!ctx.name.starts_with("tSXT") && !ctx.name.starts_with("tUXT") && bare.size() >= 4
+            && (bare.starts_with("SXT") || bare.starts_with("UXT")) && last >= 0
+            && (bare.ends_with("B") || bare.ends_with("H") || bare.ends_with("B16"))) {
+            set_value(out, static_cast<unsigned>(last), ctx.imm(static_cast<unsigned>(last)) * 8, "rotation", "ror");
+        }
+        // Coprocessor instructions: the coprocessor number, the opcodes and the coprocessor registers (Arm ARM, MCR,
+        // MRC, CDP, MCRR, MRRC).
+        {
+            const llvm::StringRef cp = bare.rtrim('2');
+            const char* const* roles = nullptr;
+            static const char* const MCR_ROLES[] = { "coprocessor", "coprocessor_opcode", "coprocessor_register",
+                "coprocessor_register", "coprocessor_opcode" };
+            static const char* const CDP_ROLES[] = { "coprocessor", "coprocessor_opcode", "coprocessor_register",
+                "coprocessor_register", "coprocessor_register", "coprocessor_opcode" };
+            static const char* const MCRR_ROLES[] = { "coprocessor", "coprocessor_opcode", "coprocessor_register" };
+            size_t count = 0;
+            if (name_in(cp, { "MCR", "MRC" })) {
+                roles = MCR_ROLES;
+                count = 5;
+            } else if (cp == "CDP") {
+                roles = CDP_ROLES;
+                count = 6;
+            } else if (name_in(cp, { "MCRR", "MRRC" })) {
+                roles = MCRR_ROLES;
+                count = 3;
+            }
+            for (size_t index = 0; roles != nullptr && index < count && index < immediates.size(); ++index) {
+                set_value(out, immediates[index], ctx.imm(immediates[index]), roles[index]);
+            }
+        }
+        // The NEON modified immediates pack `op:cmode:imm8`.
+        if ((ctx.name.starts_with("VMOVv") || ctx.name.starts_with("VMVNv") || ctx.name.starts_with("VORRi")
+                || ctx.name.starts_with("VBICi"))
+            && last >= 0) {
+            bool is_float = false;
+            const int64_t value = neon_modified_immediate(ctx.imm(static_cast<unsigned>(last)), is_float);
+            set_value(out, static_cast<unsigned>(last), value, is_float ? "float_bits" : "modified_immediate");
+        }
+        // `vmov.f32 s0, #1.5` has an 8-bit floating-point immediate (Arm ARM, VMOV (immediate), VFPExpandImm).
+        if (name_in(ctx.name, { "FCONSTS", "FCONSTD", "FCONSTH" }) && last >= 0) {
+            const uint64_t imm8 = static_cast<uint64_t>(ctx.imm(static_cast<unsigned>(last))) & 0xff;
+            set_value(out, static_cast<unsigned>(last),
+                static_cast<int64_t>(vfp_expand_immediate(imm8, ctx.name == "FCONSTD")), "float_bits");
+        }
+        // The conversions between floating point and fixed point. NEON gives the number of fraction bits, the VFP forms
+        // the field `size - fraction bits` (Arm ARM, VCVT (between floating-point and fixed-point)).
+        if (last >= 0) {
+            const llvm::StringRef name = ctx.name;
+            if (name.starts_with("VCVTxs2f") || name.starts_with("VCVTxu2f") || name.starts_with("VCVTf2xs")
+                || name.starts_with("VCVTf2xu") || name.starts_with("VCVTh2x") || name.starts_with("VCVTxs2h")
+                || name.starts_with("VCVTxu2h")) {
+                set_value(out, static_cast<unsigned>(last), ctx.imm(static_cast<unsigned>(last)), "fraction_bits");
+            } else if ((name.starts_with("VSHTO") || name.starts_with("VSLTO") || name.starts_with("VUHTO")
+                           || name.starts_with("VULTO"))
+                || (name.size() > 5 && name.starts_with("VTO") && (name[3] == 'S' || name[3] == 'U')
+                    && (name[4] == 'H' || name[4] == 'L'))) {
+                const char size_letter = name.starts_with("VTO") ? name[4] : name[2];
+                const int64_t size = size_letter == 'H' ? 16 : 32;
+                set_value(
+                    out, static_cast<unsigned>(last), size - ctx.imm(static_cast<unsigned>(last)), "fraction_bits");
+            }
+        }
+        (void)thumb;
     }
 
     // `adr`, the table branches and the table lookups, which have no memory operand LLVM describes.
