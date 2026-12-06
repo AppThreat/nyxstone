@@ -2660,6 +2660,18 @@ def test_x86_ud1_register_form_and_byte_multiply():
         written = regs(decode("x86_64-linux-gnu", "", 0x1000, code)[0].regs_written)
         assert "ax" in written and "al" not in written, code
 
+def test_riscv_exact_integer_to_double_conversions_write_no_fflags():
+    # FCVT.D.W and FCVT.D.WU are exact, so they raise no flag and the rounding mode does not matter (RISC-V Unprivileged
+    # ISA, D extension, FCVT.D.W). FCVT.D.S can raise NV for a signalling NaN, FCVT.S.W is inexact for large values and
+    # FCVT.D.L is inexact beyond 53 bits, so those keep fflags. Bytes: fcvt.d.w fa0, a0 (530505d2); fcvt.d.wu (530515d2);
+    # fcvt.d.w with rtz (531505d2); fcvt.d.s fa0, fa1 (53850542); fcvt.s.w fa0, a0 (537505d0); fcvt.d.l fa0, a0 (537525d2).
+    rv, feats = "riscv64-linux-gnu", "+m,+a,+f,+d,+c"
+    for code in ("530505d2", "530515d2", "531505d2"):
+        insn = decode(rv, feats, 0x1000, code)[0]
+        assert "fflags" not in regs(insn.regs_written) and "frm" not in regs(insn.regs_read), code
+    for code in ("53850542", "537505d0", "537525d2"):
+        assert "fflags" in regs(decode(rv, feats, 0x1000, code)[0].regs_written), code
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
