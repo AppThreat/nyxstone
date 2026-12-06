@@ -2486,6 +2486,72 @@ def test_aarch64_fpsr_flags_and_smstart_flags():
     assert "fpsr" not in regs(decode(A64, A64_FEATURES, 0, "2040601e")[0].regs_written)
 
 
+def test_powerpc_conditional_branch_reads_follow_the_bo_field():
+    # Branch Conditional (Power ISA): CTR is decremented and tested only when BO bit 2 (0x04) is 0, the condition register
+    # bit is read only when BO bit 0 (0x10) is 0, and no floating-point rounding mode is read. bclr and bcctr use LR and
+    # CTR as the target. Bytes (ppc64le): bf 0, .+8 (08008040, BO 4); bclr 12, 2 (2000824d); bc 20, 0 (20008042, always);
+    # bclr 17, 0 (2000204e: BO 17 ignores CR and decrements CTR); bdnzt 1 (08000141, BO 8); bclr 0, 0 (2000004c).
+    ppc = "powerpc64le-linux-gnu"
+    bf = decode(ppc, "", 0x1000, "08008040")[0]
+    assert regs(bf.regs_read) == {"0"} and not bf.regs_written
+    bclr = decode(ppc, "", 0x1000, "2000824d")[0]
+    assert regs(bclr.regs_read) == {"2", "lr"} and not bclr.regs_written
+    always = decode(ppc, "", 0x1000, "20008042")[0]
+    assert not always.regs_read and not always.regs_written
+    ctr_only = decode(ppc, "", 0x1000, "2000204e")[0]
+    assert regs(ctr_only.regs_read) == {"ctr", "lr"} and regs(ctr_only.regs_written) == {"ctr"}
+    bdnzt = decode(ppc, "", 0x1000, "08000141")[0]
+    assert regs(bdnzt.regs_read) == {"1", "ctr"} and regs(bdnzt.regs_written) == {"ctr"}
+    both = decode(ppc, "", 0x1000, "2000004c")[0]
+    assert regs(both.regs_read) == {"0", "ctr", "lr"} and regs(both.regs_written) == {"ctr"}
+
+
+def test_aarch64_branches_read_no_stack_pointer_and_al_nv_read_no_flags():
+    # BL and BLR read no SP (Arm ARM, BL, BLR). A condition of AL or NV always passes (ConditionHolds, cond<3:1> == 111), so
+    # B.cond, BC.cond, CSINC and CCMN with it read no NZCV; CCMN still writes it. Bytes: bl (44d53894); blr x1 (20003fd6);
+    # b.al (4e000054); csinc w16, w13, w15, nv (b0f58f1a); ccmn x15, #4, #4, nv (e4f944ba); b.eq (00000054) is a control.
+    assert not regs(decode(A64, A64_FEATURES, 0x1000, "44d53894")[0].regs_read)
+    assert regs(decode(A64, A64_FEATURES, 0x1000, "20003fd6")[0].regs_read) == {"x1"}
+    assert not regs(decode(A64, A64_FEATURES, 0x1000, "4e000054")[0].regs_read)
+    assert "nzcv" not in regs(decode(A64, A64_FEATURES, 0x1000, "b0f58f1a")[0].regs_read)
+    ccmn = decode(A64, A64_FEATURES, 0x1000, "e4f944ba")[0]
+    assert "nzcv" not in regs(ccmn.regs_read) and "nzcv" in regs(ccmn.regs_written)
+    assert "nzcv" in regs(decode(A64, A64_FEATURES, 0x1000, "00000054")[0].regs_read)
+
+
+def test_aarch64_fpcr_fpsr_cover_every_encoding_and_saturation_sets_qc():
+    # Floating-point arithmetic, comparison and conversion read FPCR and set cumulative flags in FPSR in the scalar, vector
+    # and by-element encodings alike (Arm ARM, FPCR, FPSR). Advanced SIMD saturating integer instructions set FPSR.QC and
+    # read no FPCR; the SVE integer ones set no flag. Bytes: fmul s0, s1, s2 (2008221e); fmul v0.4s, v1.4s, v2.4s
+    # (20dc226e); fmul by element (2090a24f); fcmeq v0.4s, v1.4s, #0 (20d8a04e); sqdmulh v0.4s (20b4a24e); sqadd v0.4s
+    # (200ca24e); sqadd z0.s (2010a204); fmov s0, s1 (2040201e) raises no exception.
+    for code in ("2008221e", "20dc226e", "2090a24f", "20d8a04e"):
+        insn = decode(A64, A64_FEATURES, 0, code)[0]
+        assert "fpcr" in regs(insn.regs_read) and "fpsr" in regs(insn.regs_written), code
+    for code in ("20b4a24e", "200ca24e"):
+        insn = decode(A64, A64_FEATURES, 0, code)[0]
+        assert "fpcr" not in regs(insn.regs_read) and "fpsr" in regs(insn.regs_written), code
+    assert "fpsr" not in regs(decode(A64, A64_FEATURES, 0, "2010a204")[0].regs_written)
+    assert "fpsr" not in regs(decode(A64, A64_FEATURES, 0, "2040201e")[0].regs_written)
+
+
+def test_aarch64_vg_only_where_the_vector_length_is_used():
+    # RDVL, ADDVL and CNTD return values derived from the vector length, so vg stays; ADDSVL and ADDSPL use the streaming
+    # vector length and MOV Zd.D, #imm writes each element from a constant (Arm ARM). Bytes: rdvl x0, #1 (2050bf04); addsvl
+    # (bd5b3004); mov z5.d, #0x38000 (4588c305).
+    assert "vg" in regs(decode(A64, A64_FEATURES, 0, "2050bf04")[0].regs_read)
+    assert "vg" not in regs(decode(A64, A64_FEATURES, 0, "bd5b3004")[0].regs_read)
+    assert "vg" not in regs(decode(A64, A64_FEATURES, 0, "4588c305")[0].regs_read)
+
+
+def test_arm_calls_and_svc_read_no_stack_pointer():
+    # BL, BLX and SVC read no SP (Arm ARM); LLVM adds the use to model the calling convention. Bytes: blne (0200001b), svcne
+    # (0000001f), blx lr (3eff2fe1), Thumb blx lr (f047), Thumb bl (00f000f8).
+    for code in ("0200001b", "0000001f", "3eff2fe1"):
+        assert "sp" not in regs(arm(code).regs_read), code
+    for code in ("f047", "00f000f8"):
+        assert "sp" not in regs(thumb(code).regs_read), code
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
