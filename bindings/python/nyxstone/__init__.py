@@ -82,6 +82,9 @@ def structured_to_dict(insn: "StructuredInstruction") -> dict:
                 "target": op.target if op.has_target else None,
                 "role": op.role or None,
                 "memory_index": op.memory_index if op.memory_index >= 0 else None,
+                "value": op.value if op.has_value else None,
+                "value_meaning": op.value_meaning or None,
+                "shift": op.shift or None,
             }
             for op in insn.operands
         ],
@@ -108,6 +111,12 @@ def structured_to_dict(insn: "StructuredInstruction") -> dict:
                 "index_extend": m.index_extend or None,
                 "index_shift": m.index_shift,
                 "writeback": m.writeback.name,
+                "writeback_offset": m.writeback_offset if m.has_writeback_offset else None,
+                "allocation_tags_only": m.allocation_tags_only,
+                "vl_scaled": m.vl_scaled,
+                "vl_unit_divisor": m.vl_unit_divisor,
+                "vl_unit_count": m.vl_unit_count,
+                "displacement_in_vl_units": m.displacement_in_vl_units,
                 "width_bytes": m.width_bytes or None,
                 "width_source": m.width_source or None,
                 "pc_relative": m.pc_relative,

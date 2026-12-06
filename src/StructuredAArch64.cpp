@@ -305,6 +305,204 @@ namespace {
         const llvm::StringRef name = ctx.regs.info().getName(reg);
         return name == "XZR" || name == "WZR";
     }
+
+    void set_writeback_offset(MemoryAccess& access, int64_t offset)
+    {
+        access.has_writeback_offset = true;
+        access.writeback_offset = offset;
+    }
+
+    // The memory tagging extension and the pointer-authenticated loads: `stg`, `stzg`, `st2g`, `stz2g`, `stgp`,
+    // `ldg`, `ldraa` and `ldrab`. The offset immediate is scaled by the 16-byte tag granule (8 bytes for `ldraa` and
+    // `ldrab`), and the base is the register that precedes the immediate.
+    bool decode_tag_and_authenticated(Context& ctx, StructuredInstruction& out)
+    {
+        const llvm::StringRef name = ctx.name;
+        struct Form {
+            const char* stem;
+            AccessDirection direction;
+            uint32_t width;
+            int64_t scale;
+            bool tags_only;
+        };
+        // The width is that of the data or, for `stg` and `st2g` and `ldg`, of the granules whose tags are accessed.
+        static const Form FORMS[]
+            = { { "STZ2G", AccessDirection::Write, 32, 16, false }, { "STZG", AccessDirection::Write, 16, 16, false },
+                  { "ST2G", AccessDirection::Write, 32, 16, true }, { "STGP", AccessDirection::Write, 16, 16, false },
+                  { "STG", AccessDirection::Write, 16, 16, true }, { "LDG", AccessDirection::Read, 16, 16, true },
+                  { "LDRAA", AccessDirection::Read, 8, 8, false }, { "LDRAB", AccessDirection::Read, 8, 8, false } };
+        for (const Form& form : FORMS) {
+            if (!name.starts_with(form.stem)) {
+                continue;
+            }
+            const llvm::StringRef rest = name.drop_front(llvm::StringRef(form.stem).size());
+            Writeback writeback = Writeback::None;
+            if (rest == "PreIndex" || rest == "pre" || rest == "writeback") {
+                writeback = Writeback::PreIndex;
+            } else if (rest == "PostIndex" || rest == "post") {
+                writeback = Writeback::PostIndex;
+            } else if (rest != "i" && rest != "indexed" && !(rest.empty() && name == "LDG")) {
+                continue;
+            }
+            const unsigned count = ctx.inst.getNumOperands();
+            if (count < 3 || !ctx.is_imm(count - 1) || !ctx.is_reg(count - 2)) {
+                return false;
+            }
+            MemoryAccess access;
+            access.direction = form.direction;
+            access.width_bytes = form.width;
+            access.width_source = "opcode";
+            access.allocation_tags_only = form.tags_only;
+            access.writeback = writeback;
+            access.base = ctx.regs.get(ctx.reg_id(count - 2));
+            const int64_t offset = ctx.imm(count - 1) * form.scale;
+            if (writeback == Writeback::PostIndex) {
+                set_writeback_offset(access, offset);
+            } else {
+                access.displacement = offset;
+                if (writeback == Writeback::PreIndex) {
+                    set_writeback_offset(access, offset);
+                }
+            }
+            access.first_operand = static_cast<int32_t>(count - 2);
+            access.operand_count = 2;
+            access.decomposed = true;
+            set_operand_role(out, count - 2, "base", 0);
+            set_operand_role(
+                out, count - 1, writeback == Writeback::PostIndex ? "writeback_offset" : "displacement", 0);
+            out.memory.push_back(std::move(access));
+            return true;
+        }
+        return false;
+    }
+
+    // The SVE and SME contiguous loads and stores, and the SVE fills and spills (`ldr z0, [x0, #1, mul vl]`). The
+    // extent of such an access depends on the run-time vector length, so `width_bytes` stays 0 and the access says in
+    // which units its extent and its immediate displacement are. The replicating loads (`ld1rw`, `ld1rqb`) have a
+    // fixed size and an immediate in bytes. Gathers, scatters, prefetches and the SME tile accesses stay undecomposed.
+    bool decode_sve_contiguous(Context& ctx, StructuredInstruction& out)
+    {
+        const llvm::StringRef name = ctx.name;
+        const unsigned count = ctx.inst.getNumOperands();
+        for (const char* excluded : { "ZZR", "SCALED", "XTW", "MXIPXX", "_ZA", "PZI" }) {
+            if (name.find(excluded) != llvm::StringRef::npos) {
+                return false;
+            }
+        }
+        if (count < 3 || name.starts_with("G") || name.starts_with("PRF") || name.starts_with("SST")) {
+            return false;
+        }
+        const bool has_imm = ctx.is_imm(count - 1);
+        const unsigned base = count - 2;
+        if ((!has_imm && !ctx.is_reg(count - 1)) || !ctx.is_reg(base)) {
+            return false;
+        }
+
+        MemoryAccess access;
+        if (name_in(name, { "LDR_ZXI", "STR_ZXI", "LDR_PXI", "STR_PXI" })) {
+            // A whole vector (a predicate is an eighth of one), stored at `imm` vector lengths from the base.
+            access.direction = name.starts_with("LDR") ? AccessDirection::Read : AccessDirection::Write;
+            access.vl_scaled = true;
+            access.vl_unit_divisor = name.ends_with("PXI") ? 8 : 1;
+        } else {
+            struct Stem {
+                const char* text;
+                bool load;
+                uint32_t registers;
+            };
+            static const Stem STEMS[] = { { "LDNF1", true, 1 }, { "LDFF1", true, 1 }, { "LDNT1", true, 1 },
+                { "LD1RQ_", true, 1 }, { "LD1RO_", true, 1 }, { "LD1R", true, 1 }, { "LD1", true, 1 },
+                { "LD2", true, 2 }, { "LD3", true, 3 }, { "LD4", true, 4 }, { "STNT1", false, 1 }, { "ST1", false, 1 },
+                { "ST2", false, 2 }, { "ST3", false, 3 }, { "ST4", false, 4 } };
+            const Stem* stem = std::find_if(std::begin(STEMS), std::end(STEMS),
+                [&](const Stem& candidate) { return name.starts_with(candidate.text); });
+            if (stem == std::end(STEMS)) {
+                return false;
+            }
+            llvm::StringRef rest = name.drop_front(llvm::StringRef(stem->text).size());
+            const llvm::StringRef stem_name(stem->text);
+            const bool block = stem_name == "LD1RQ_" || stem_name == "LD1RO_";
+            const bool replicate = block || stem_name == "LD1R";
+            if (!block) {
+                rest.consume_front("S"); // the sign-extending forms: ld1sb, ld1sh, ld1sw
+            }
+            const auto size_of = [](char letter) -> uint32_t {
+                switch (letter) {
+                case 'B':
+                    return 1;
+                case 'H':
+                    return 2;
+                case 'W':
+                    return 4;
+                case 'D':
+                    return 8;
+                case 'Q':
+                    return 16;
+                default:
+                    return 0;
+                }
+            };
+            const uint32_t element = rest.empty() ? 0 : size_of(rest.front());
+            if (element == 0) {
+                return false; // the NEON structure loads (`LD1Onev16b`) and everything else
+            }
+            rest = rest.drop_front(1);
+            uint32_t register_element = element;
+            uint32_t registers = stem->registers;
+            llvm::SmallVector<llvm::StringRef, 6> tokens;
+            rest.split(tokens, '_', -1, false);
+            for (const llvm::StringRef token : tokens) {
+                if (token == "H" || token == "S" || token == "D" || token == "Q") {
+                    register_element = token == "H" ? 2 : token == "S" ? 4 : token == "D" ? 8 : 16;
+                } else if (token == "2Z") {
+                    registers = 2;
+                } else if (token == "4Z") {
+                    registers = 4;
+                } else if (token != "IMM" && token != "ZRI" && token != "ZRR" && token != "STRIDED") {
+                    return false;
+                }
+            }
+            access.direction = stem->load ? AccessDirection::Read : AccessDirection::Write;
+            uint32_t immediate_unit = 1;
+            if (replicate) {
+                access.width_bytes = block ? (stem_name == "LD1RQ_" ? 16 : 32) : element;
+                access.width_source = "opcode";
+                immediate_unit = access.width_bytes;
+            } else {
+                access.vl_scaled = true;
+                access.vl_unit_count = registers;
+                // A register's elements are `register_element` bytes wide and memory's `element`: one memory vector
+                // is VL * element / register_element bytes. The structure forms and `.q` loads keep their own sizes.
+                access.vl_unit_divisor = stem->registers > 1 ? 1 : register_element / element;
+                immediate_unit = registers;
+            }
+            if (has_imm) {
+                access.displacement = ctx.imm(count - 1) * immediate_unit;
+                access.displacement_in_vl_units = access.vl_scaled;
+            } else if (!is_zero_register(ctx, ctx.reg_id(count - 1))) {
+                access.index = ctx.regs.get(ctx.reg_id(count - 1));
+                // The index register is shifted by the size of the memory element.
+                access.index_extend = element > 1 ? "lsl" : "";
+                access.index_shift = element > 1 ? log2_exact(element) : 0;
+                access.scale = element;
+                set_operand_role(out, count - 1, "index", 0);
+            }
+        }
+        if (name_in(name, { "LDR_ZXI", "STR_ZXI", "LDR_PXI", "STR_PXI" })) {
+            access.displacement = ctx.imm(count - 1);
+            access.displacement_in_vl_units = true;
+        }
+        if (has_imm) {
+            set_operand_role(out, count - 1, "displacement", 0);
+        }
+        access.base = ctx.regs.get(ctx.reg_id(base));
+        set_operand_role(out, base, "base", 0);
+        access.first_operand = static_cast<int32_t>(base);
+        access.operand_count = static_cast<int32_t>(count - base);
+        access.decomposed = true;
+        out.memory.push_back(std::move(access));
+        return true;
+    }
 } // namespace
 
 void decode_aarch64(Context& ctx, StructuredInstruction& out)
@@ -334,7 +532,40 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "pc_relative_target");
     }
 
-    if (!out.may_load && !out.may_store) {
+    // `sysl` reads a system operation into Xt, which LLVM lists as a use. `mrs` of NZCV reads the flags and `msr` to
+    // NZCV writes them (Arm ARM, MRS and MSR (register)), where LLVM puts an NZCV definition on `mrs` and none on
+    // `msr`. The `msr` forms that write a PSTATE field (`msr DAIFSet, #2`) touch no flag.
+    if (name == "SYSLxt" && ctx.is_reg(0) && ctx.reg_id(0) != 0) {
+        out.operands[0].is_def = true;
+        out.operands[0].is_use = false;
+        const RegisterRef& target = ctx.regs.get(ctx.reg_id(0));
+        out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                                [&](const RegisterAccess& entry) { return entry.reg == target && !entry.implicit; }),
+            out.regs_read.end());
+        add_register(out.regs_written, target, false);
+        note_target_code(out, "sysl_def");
+    }
+    if (name_in(name, { "MRS", "MSR", "MSRpstateImm1", "MSRpstateImm4" })) {
+        constexpr int64_t NZCV_ENCODING = 0xda10;
+        const unsigned nzcv = ctx.regs.find("NZCV");
+        remove_implicit_register(out.regs_written, nzcv);
+        const unsigned sysreg = name == "MRS" ? 1 : 0;
+        if (name_in(name, { "MRS", "MSR" }) && ctx.is_imm(sysreg) && ctx.imm(sysreg) == NZCV_ENCODING) {
+            if (name == "MRS") {
+                add_register(out.regs_read, ctx.regs.get(nzcv), true);
+            } else {
+                add_register(out.regs_written, ctx.regs.get(nzcv), true);
+            }
+            note_target_code(out, "nzcv_access");
+        }
+    }
+
+    // `prfm` names an address and accesses nothing; LLVM flags it neither as a load nor as a store.
+    const bool prefetch = name.starts_with("PRFM") || name.starts_with("PRFUM");
+    if (!out.may_load && !out.may_store && !prefetch) {
+        return;
+    }
+    if (decode_tag_and_authenticated(ctx, out)) {
         return;
     }
 
@@ -395,6 +626,9 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
                 // the opcode and is no operand. The post-indexed `ldapr w0, [x1], #4` reaches the base itself.
                 if (access.writeback == Writeback::PreIndex) {
                     access.displacement = -static_cast<int64_t>(access.width_bytes);
+                    set_writeback_offset(access, access.displacement);
+                } else if (access.writeback == Writeback::PostIndex) {
+                    set_writeback_offset(access, static_cast<int64_t>(access.width_bytes));
                 }
                 access.base = ctx.regs.get(ctx.reg_id(base));
                 access.first_operand = static_cast<int32_t>(base);
@@ -412,6 +646,9 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
                 scale = form.element;
             }
             access.displacement = ctx.imm(count - 1) * scale;
+            if (form.writeback != Writeback::None) {
+                set_writeback_offset(access, access.displacement);
+            }
             access.base = ctx.regs.get(ctx.reg_id(count - 2));
             access.first_operand = static_cast<int32_t>(count - 2);
             access.operand_count = 2;
@@ -436,6 +673,10 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         return;
     }
 
+    if (decode_sve_contiguous(ctx, out)) {
+        return;
+    }
+
     // Structure loads and stores: LD1 to LD4 and ST1 to ST4.
     bool post = false;
     const uint32_t structure_bytes = structure_width(name, post);
@@ -456,6 +697,9 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
                 if (increment != 0 && !is_zero_register(ctx, increment)) {
                     // the register that the base is increased by, which is no index of the access
                     set_operand_role(out, count - 1, "writeback_offset", 0);
+                } else {
+                    // `ld1 {v0.16b}, [x0], #16`: the immediate form is encoded with XZR, and adds the transfer size
+                    set_writeback_offset(access, static_cast<int64_t>(structure_bytes));
                 }
             }
             out.memory.push_back(std::move(access));
@@ -466,6 +710,18 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
     // Barriers and hints carry the load and store flags to stay ordered, and touch no address.
     if (is_ordering_only(ctx)) {
         out.memory_incomplete = false;
+        return;
+    }
+    // The FP8 conversions and dot products (`fcvtn v0.8b, v1.4s, v2.4s`, `fdot`) carry the load flag in LLVM's tables
+    // because they read FPMR, and no operand of theirs is an address. Every real access, including the PC-relative
+    // literal loads handled above, is written with a bracket that opens on an X register, SP or a vector base, whereas
+    // the lane of `fdot z0.h, z1.b, z2.b[1]` and the slice of a tile move (`za0h.b[w12, 1]`) open on a number or a W
+    // register.
+    const bool bracket_address = ctx.text.find("[x") != llvm::StringRef::npos
+        || ctx.text.find("[sp") != llvm::StringRef::npos || ctx.text.find("[z") != llvm::StringRef::npos;
+    if (!bracket_address) {
+        out.memory_incomplete = false;
+        note_target_code(out, "no_address");
         return;
     }
 

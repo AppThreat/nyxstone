@@ -1104,6 +1104,177 @@ def test_ppc_vsx_scalar_integer_indexed_accesses_are_decomposed():
         assert shape(access(insn)) == (direction, "r4", "r5", 1, 0, 4, "None_"), insn.assembly
 
 
+AARCH64_REVIEW_FEATURES = AARCH64_FEATURES + ",+mte,+fp8,+pauth"
+
+
+def test_aarch64_sysl_writes_xt():
+    # Arm ARM, SYSL: "Xt" is the destination of the system instruction's result. Bytes: sysl x5, #3, c7, c5, #1.
+    (sysl,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "25752bd5")
+    assert sysl.assembly == "sysl x5, #3, c7, c5, #1"
+    assert regs(sysl.regs_written) == {"x5"}
+    assert regs(sysl.regs_read) == set()
+    assert sysl.operands[0].is_def and not sysl.operands[0].is_use
+
+
+def test_aarch64_nzcv_moves_read_and_write_the_flags():
+    # Arm ARM, MRS: the system register is read into Xt; MSR (register) writes it from Xt. For NZCV the register is
+    # the condition flags. Bytes: mrs x0, NZCV and msr NZCV, x1. `msr DAIFClr, #2` writes PSTATE.DAIF only.
+    (mrs,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "00423bd5")
+    assert regs(mrs.regs_read) == {"nzcv"}
+    assert regs(mrs.regs_written) == {"x0"}
+    (msr,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "01421bd5")
+    assert regs(msr.regs_read) == {"x1"}
+    assert regs(msr.regs_written) == {"nzcv"}
+    (daif,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "ff4203d5")
+    assert regs(daif.regs_written) == set()
+
+
+def test_aarch64_fp8_conversions_touch_no_memory():
+    # Arm ARM, FCVTN (FP8): converts vector registers and reads FPMR; no memory is accessed. LLVM's tables carry a
+    # load flag on it, which the structured result must not turn into an access. Bytes: fcvtn v22.8b, v3.4s, v10.4s
+    # and fcvtn v15.8b, v15.4h, v1.4h.
+    for hex_bytes in ("76f40a0e", "eff5410e"):
+        (fcvtn,) = decode("aarch64-linux-gnu", AARCH64_REVIEW_FEATURES, 0x1000, hex_bytes)
+        assert fcvtn.memory == [], fcvtn.assembly
+        assert fcvtn.memory_incomplete is False, fcvtn.assembly
+
+
+def test_aarch64_prefetch_names_an_address_and_accesses_nothing():
+    # Arm ARM, PRFM (immediate, register, literal) and PRFUM: the address is computed and the prefetch hint cannot
+    # fault. Bytes: prfm pldl1keep, [x0, #8] (the immediate is scaled by 8), prfm pldl1keep, [x0, x1], prfum
+    # pldl1keep, [x0] and prfm pldl1keep, #8 at 0x1000.
+    (imm,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "000480f9")
+    assert shape(access(imm)) == ("None_", "x0", None, 1, 8, 0, "None_")
+    (reg,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0068a1f8")
+    assert access(reg).direction.name == "None_"
+    assert (access(reg).base.asm_name, access(reg).index.asm_name) == ("x0", "x1")
+    (unscaled,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "000080f8")
+    assert shape(access(unscaled)) == ("None_", "x0", None, 1, 0, 0, "None_")
+    (literal,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "400000d8")
+    assert literal.assembly.startswith("prfm pldl1keep")
+    assert access(literal).direction.name == "None_" and access(literal).address == 0x1008
+    for insn in (imm, reg, unscaled, literal):
+        assert insn.memory_incomplete is False
+
+
+def test_aarch64_memory_tagging_stores_and_loads_are_decomposed():
+    # Arm ARM, STG, STZG, ST2G, STZ2G, STGP and LDG: the signed 9-bit offset is scaled by the 16-byte tag
+    # granule. STG, ST2G and LDG access the allocation tags of 1, 2 and 1 granules and no data (the access says so);
+    # STZG and STZ2G write 16 and 32 bytes of zeros and tags; STGP writes 16 bytes of data and the tag.
+    # Bytes: stg x19, [sp, #-4000]!; stg x1, [x2], #-16; ldg x26, [x4, #1536]; stgp x16, x12, [x23, #-896];
+    # stgp x26, x23, [x30], #32; stgp x8, x29, [x19, #272]!; stz2g x17, [x12, #784]; st2g x26, [x2], #-4016.
+    cases = (
+        ("f36f30d9", ("Write", "sp", None, 1, -4000, 16, "PreIndex"), True, -4000),
+        ("41f43fd9", ("Write", "x2", None, 1, 0, 16, "PostIndex"), True, -16),
+        ("9a0066d9", ("Read", "x4", None, 1, 1536, 16, "None_"), True, None),
+        ("f0322469", ("Write", "x23", None, 1, -896, 16, "None_"), False, None),
+        ("da5f8168", ("Write", "x30", None, 1, 0, 16, "PostIndex"), False, 32),
+        ("68f68869", ("Write", "x19", None, 1, 272, 16, "PreIndex"), False, 272),
+        ("9119e3d9", ("Write", "x12", None, 1, 784, 32, "None_"), False, None),
+        ("5a54b0d9", ("Write", "x2", None, 1, 0, 32, "PostIndex"), True, -4016),
+    )
+    for hex_bytes, expected, tags_only, writeback_offset in cases:
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_REVIEW_FEATURES, 0x1000, hex_bytes)
+        assert insn.memory_incomplete is False, insn.assembly
+        assert shape(access(insn)) == expected, insn.assembly
+        assert access(insn).allocation_tags_only is tags_only, insn.assembly
+        assert access(insn).has_writeback_offset is (writeback_offset is not None), insn.assembly
+        if writeback_offset is not None:
+            assert access(insn).writeback_offset == writeback_offset, insn.assembly
+
+
+def test_aarch64_authenticated_loads_are_decomposed():
+    # Arm ARM, LDRAA and LDRAB: the signed 10-bit offset is scaled by 8, the load is 8 bytes, and the `!` form
+    # writes the address back to the base. Bytes: ldraa x22, [x30, #3024]; ldraa x11, [sp, #-1008]!; ldrab x21,
+    # [x7, #-632]!.
+    (plain,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "d6a737f8")
+    assert shape(access(plain)) == ("Read", "x30", None, 1, 3024, 8, "None_")
+    (pre,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "eb2f78f8")
+    assert shape(access(pre)) == ("Read", "sp", None, 1, -1008, 8, "PreIndex")
+    assert access(pre).writeback_offset == -1008
+    (ldrab,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "f51cfbf8")
+    assert shape(access(ldrab)) == ("Read", "x7", None, 1, -632, 8, "PreIndex")
+    for insn in (plain, pre, ldrab):
+        assert insn.memory_incomplete is False
+
+
+def sve_shape(mem):
+    return (
+        mem.direction.name,
+        mem.base.asm_name,
+        mem.index.asm_name if mem.index else None,
+        mem.displacement,
+        mem.width_bytes,
+        mem.vl_scaled,
+        mem.displacement_in_vl_units,
+        mem.vl_unit_divisor,
+        mem.vl_unit_count,
+    )
+
+
+def test_aarch64_sve_fills_spills_and_contiguous_accesses_have_vl_units():
+    # Arm ARM, SVE LDR (vector), LDR (predicate), LD1W, LD1B (scalar plus immediate), LD2B: the immediate counts
+    # multiples of the vector length ("mul vl"): a vector for LDR z and for LD1W, a predicate (VL/8 bytes) for LDR p,
+    # and for a widening load such as `ld1b {z7.s}` the memory vector, which is VL/4 bytes. LD2B moves two vectors
+    # and its immediate is a multiple of two. The extent depends on the vector length, so the width is 0.
+    # Bytes: ldr z0, [x0, #1, mul vl]; ldr p0, [x0]; ldr p4, [x21, #22, mul vl]; ld1w {z0.s}, p0/z, [x0];
+    # st1w {z0.s}, p0, [x0, #1, mul vl]; ld1b {z7.s}, p7/z, [x10, #-3, mul vl]; ld2b {z17.b, z18.b}, p6/z,
+    # [x11, #-4, mul vl].
+    cases = (
+        ("00448085", ("Read", "x0", None, 1, 0, True, True, 1, 1)),
+        ("00008085", ("Read", "x0", None, 0, 0, True, True, 8, 1)),
+        ("a41a8285", ("Read", "x21", None, 22, 0, True, True, 8, 1)),
+        ("00a040a5", ("Read", "x0", None, 0, 0, True, True, 1, 1)),
+        ("00e041e5", ("Write", "x0", None, 1, 0, True, True, 1, 1)),
+        ("47bd4da4", ("Read", "x10", None, -3, 0, True, True, 4, 1)),
+        ("71f92ea4", ("Read", "x11", None, -4, 0, True, True, 1, 2)),
+    )
+    for hex_bytes, expected in cases:
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, hex_bytes)
+        assert insn.memory_incomplete is False, insn.assembly
+        assert sve_shape(access(insn)) == expected, insn.assembly
+
+
+def test_aarch64_sve_register_offsets_and_replicating_loads():
+    # Arm ARM, LD1H (scalar plus scalar): the index is shifted left by the element size, here 1. LD1RB loads one byte
+    # and replicates it, LD1RQB loads 16 bytes and LD1RQH (scalar plus scalar) shifts its index by 1; their
+    # immediates are in bytes and their size is fixed. Bytes: ld1h {z12.h}, p3/z, [x23, x11, lsl #1]; ld1rb
+    # {z20.b}, p6/z, [x19, #1]; ld1rqb {z8.b}, p2/z, [x19, #112]; ld1rqh {z27.h}, p4/z, [x2, x13, lsl #1].
+    (ld1h,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "ec4eaba4")
+    assert (access(ld1h).base.asm_name, access(ld1h).index.asm_name, access(ld1h).scale) == ("x23", "x11", 2)
+    assert access(ld1h).index_shift == 1 and access(ld1h).vl_scaled and not access(ld1h).displacement_in_vl_units
+    (ld1rb,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "749a4184")
+    assert shape(access(ld1rb)) == ("Read", "x19", None, 1, 1, 1, "None_")
+    assert not access(ld1rb).vl_scaled
+    (ld1rqb,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "682a07a4")
+    assert shape(access(ld1rqb)) == ("Read", "x19", None, 1, 112, 16, "None_")
+    (ld1rqh,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "5b108da4")
+    assert (access(ld1rqh).index.asm_name, access(ld1rqh).scale, access(ld1rqh).width_bytes) == ("x13", 2, 16)
+
+
+def test_aarch64_post_index_immediates_are_decoded():
+    # Arm ARM, LDR (immediate, post-index): the base grows by the signed 9-bit immediate, in bytes; LDP post-index
+    # scales it by the register size; LD1 (multiple structures, post-indexed) by an immediate adds the transfer
+    # size (16 bytes for one 128-bit register) and by a register adds that register, which no constant describes.
+    # Bytes: ldr x1, [x2], #8; ldrh w11, [x0, #-16]!; ldp x29, x30, [sp], #16; ld1 {v0.16b}, [x0], #16;
+    # ld1 {v0.16b}, [x0], x1.
+    (ldr,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "418440f8")
+    assert access(ldr).writeback.name == "PostIndex" and access(ldr).writeback_offset == 8
+    assert access(ldr).displacement == 0
+    (pre,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0b0c5f78")
+    assert access(pre).writeback.name == "PreIndex" and access(pre).writeback_offset == -16
+    (ldp,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "fd7bc1a8")
+    assert ldp.assembly == "ldp x29, x30, [sp], #16"
+    assert access(ldp).writeback_offset == 16
+    (ld1,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0070df4c")
+    assert ld1.assembly == "ld1 { v0.16b }, [x0], #16"
+    assert access(ld1).writeback_offset == 16
+    (by_register,) = decode("aarch64-linux-gnu", AARCH64_FEATURES, 0x1000, "0070c14c")
+    assert by_register.assembly == "ld1 { v0.16b }, [x0], x1"
+    assert access(by_register).has_writeback_offset is False
+    assert [op.role for op in by_register.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

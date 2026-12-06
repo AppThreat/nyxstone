@@ -79,6 +79,17 @@ struct StructuredOperand {
     std::string role;
     /// The index of the memory access in `StructuredInstruction::memory` this operand belongs to, -1 for none.
     int32_t memory_index = -1;
+    /// The value that the instruction uses, for an immediate operand whose LLVM encoding packs fields. Unset for every
+    /// other operand, whose `imm` is the value. `value_meaning` says what it is: `rotated_immediate` (ARM and Thumb
+    /// modified immediate: the 8-bit value rotated right by twice the rotation field, as a 32-bit number),
+    /// `shift_amount` (the shift amount of an ARM register operand shifted by an immediate, 0 to 32, with `asr #32`
+    /// and `lsr #32` as 32 and `ror #0` as `rrx` with 1) or `address_offset` (the decoded offset of an ARM
+    /// post-indexed access, or of a coprocessor transfer).
+    bool has_value = false;
+    int64_t value = 0;
+    std::string value_meaning;
+    /// For a shifted operand: the shift (`lsl`, `lsr`, `asr`, `ror`, `rrx`), empty otherwise.
+    std::string shift;
 };
 
 /// @brief A register that the instruction reads or writes.
@@ -103,7 +114,8 @@ struct MemoryAccess {
     int64_t scale = 1;
     /// The constant part of the address, already multiplied by LLVM's immediate scale where the encoding scales it.
     int64_t displacement = 0;
-    /// How the index register is extended before it is added (`uxtw`, `sxtw`, `lsl`), empty if it is not.
+    /// How the index register is extended before it is added (`uxtw`, `sxtw`, `lsl`, and `uxtb` for the byte index of
+    /// x86 `xlatb`), empty if it is not.
     std::string index_extend;
     /// A shift applied to the index register, in bits. For `ldr x0, [x1, x2, lsl #3]` this is 3 and `scale` is 8.
     uint32_t index_shift = 0;
@@ -119,6 +131,30 @@ struct MemoryAccess {
     /// Where `width_bytes` came from: `opcode` (LLVM's opcode name), `printer` (the instruction printer's size
     /// keyword), `operand` (the register or operand type), `list` (a register list) or empty when unknown.
     std::string width_source;
+    /// The constant that writeback adds to the base register, in bytes and signed, when `writeback` is not `None` and
+    /// the amount is known. For `PreIndex` it is the displacement. For `PostIndex` it is the decoded post-index
+    /// immediate (`ldr x0, [x1], #8` gives 8, `ldr r0, [r1], #-4` gives -4, a NEON `vld1.8 {d0}, [r0]!` or an AArch64
+    /// `ld1 {v0.16b}, [x0], #16` gives the size of the transfer). For load- and store-multiple it is the size of the
+    /// block, negative for DA and DB, `push` and the descending forms. It stays unset when the base is updated by a
+    /// register (the operand with the role `writeback_offset`).
+    bool has_writeback_offset = false;
+    int64_t writeback_offset = 0;
+    /// The access works on the allocation tags of the 16-byte granules in `width_bytes`, and not on the data
+    /// (AArch64 `stg`, `st2g`, `ldg`). `stgp` writes data and a tag, and `stzg` and `stz2g` write zero data and tags:
+    /// they are ordinary writes, and this is false for them.
+    bool allocation_tags_only = false;
+    /// The extent of the access depends on the run-time vector length (SVE and SME contiguous loads and stores). It
+    /// is at most `vl_unit_count` units of `VL / vl_unit_divisor` bytes, fewer when predicate lanes are inactive, and
+    /// `width_bytes` is 0. `ld1b {z0.s}, p0/z, [x0]` has the divisor 4 (a quarter of a vector is read), `ld2w` has
+    /// the count 2, and `ldr z0, [x0]` the divisor 1 and count 1. `ldr p0, [x0]` has the divisor 8: a predicate is a
+    /// vector length divided by eight bits.
+    bool vl_scaled = false;
+    uint32_t vl_unit_divisor = 1;
+    uint32_t vl_unit_count = 1;
+    /// `displacement` counts the units of the vector length (`[x0, #3, mul vl]` gives 3, and `[x0, #-8, mul vl]` of a
+    /// two-vector `ld1b` gives -8): the byte displacement is `displacement * VL / vl_unit_divisor`. It is not in
+    /// bytes, and this library does not fake a byte value for it. Only an SVE or SME immediate offset sets it.
+    bool displacement_in_vl_units = false;
     /// The base is the program counter (`[rip + 8]`, `ldr x0, #16`, `ldr r0, [pc, #8]`).
     bool pc_relative = false;
     /// The access has an absolute address that does not depend on a register, or the PC-relative address was resolved.
