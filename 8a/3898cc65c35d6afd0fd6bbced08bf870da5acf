@@ -1,0 +1,23 @@
+bindings/python/README.md
+  s_d0f1d1015fe797::t_9fa700ec99cbc5 183-185
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_9fa700ec99cbc5 2555-2580
+src/StructuredRISCV.cpp
+  s_d0f1d1015fe797::t_b51e641d6e8aeb 214-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8a3898cc65c35d6afd0fd6bbced08bf870da5acf",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
