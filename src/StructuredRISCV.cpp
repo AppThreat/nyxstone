@@ -211,6 +211,12 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         access.width_source = "opcode";
         known = true;
     }
+    // The Zicbop prefetches are hints: they name an address and access no memory architecturally (Zicbop, PREFETCH.I,
+    // PREFETCH.R, PREFETCH.W).
+    if (!known && name.starts_with("PREFETCH_")) {
+        access.direction = AccessDirection::None;
+        known = true;
+    }
     if (!known) {
         const Atomic* const atomic = std::find_if(std::begin(ATOMICS), std::end(ATOMICS),
             [&](const Atomic& candidate) { return name.starts_with(candidate.stem); });
