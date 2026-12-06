@@ -69,6 +69,9 @@ namespace {
         // Longest first, because `LDRSW` starts with `LDR` and `LDUR` is not `LDR`.
         static const Stem STEMS[]
             = { { "LDNP", true, false, AccessDirection::Read }, { "STNP", true, false, AccessDirection::Write },
+                  // the unprivileged pairs of FEAT_LSUI, `ldtp x0, x1, [x2, #16]`, and their non-temporal forms
+                  { "LDTNP", true, false, AccessDirection::Read }, { "STTNP", true, false, AccessDirection::Write },
+                  { "LDTP", true, false, AccessDirection::Read }, { "STTP", true, false, AccessDirection::Write },
                   { "LDUR", false, true, AccessDirection::Read }, { "STUR", false, true, AccessDirection::Write },
                   { "LDTR", false, true, AccessDirection::Read }, { "STTR", false, true, AccessDirection::Write },
                   { "PRFUM", false, true, AccessDirection::None }, { "PRFM", false, false, AccessDirection::None },
@@ -115,6 +118,11 @@ namespace {
                 return form;
             }
             form.element = element_width(rest);
+            // The X forms of the unprivileged pairs have no type letter (`LDTPi`), and the empty type of the table
+            // above means a 32-bit SIMD&FP register.
+            if (rest.empty() && (name.starts_with("LDTP") || name.starts_with("STTP"))) {
+                form.element = 8;
+            }
             if (form.element == 0) {
                 return Form {};
             }
@@ -135,7 +143,10 @@ namespace {
         // `LDAPR` before `LDAP...`, `LDAXR` before `LDAR`, and so on: each stem is tried against the whole name.
         static const Stem STEMS[] = { { "LDAXP", AccessDirection::Read }, { "LDAXR", AccessDirection::Read },
             { "LDXP", AccessDirection::Read }, { "LDXR", AccessDirection::Read }, { "LDAPR", AccessDirection::Read },
-            { "LDLAR", AccessDirection::Read }, { "LDAR", AccessDirection::Read }, { "STLXP", AccessDirection::Write },
+            { "LDLAR", AccessDirection::Read }, { "LDAR", AccessDirection::Read },
+            // FEAT_LRCPC3 pairs
+            { "LDIAPP", AccessDirection::Read }, { "LDAPP", AccessDirection::Read },
+            { "STILP", AccessDirection::Write }, { "STLXP", AccessDirection::Write },
             { "STLXR", AccessDirection::Write }, { "STXP", AccessDirection::Write }, { "STXR", AccessDirection::Write },
             { "STLLR", AccessDirection::Write }, { "STLR", AccessDirection::Write },
             { "LDADD", AccessDirection::ReadWrite }, { "LDCLR", AccessDirection::ReadWrite },
@@ -161,13 +172,20 @@ namespace {
             if (form.writeback != Writeback::None) {
                 form.writeback = stem.direction == AccessDirection::Read ? Writeback::PostIndex : Writeback::PreIndex;
             }
-            const bool pair = stem_name.ends_with("XP") || stem_name == "CASP";
+            const bool pair = stem_name.ends_with("XP") || stem_name == "CASP" || stem_name == "LDIAPP"
+                || stem_name == "LDAPP" || stem_name == "STILP";
             // The type is the last letter. A and L before it mark acquire and release.
             if (rest.empty()) {
                 return Form {};
             }
             uint32_t element = 0;
-            switch (rest.back()) {
+            // `LDAPPi` is the only form of `ldapp`, with X registers. The 128-bit atomics `SWPP`, `LDCLRP` and
+            // `LDSETP` carry the acquire and release letters after their P: `SWPPAL`.
+            if (stem_name == "LDAPP" && rest == "i") {
+                rest = "X";
+            }
+            const bool atomic_pair = rest.starts_with("P") && !pair;
+            switch (atomic_pair ? 'P' : rest.back()) {
             case 'B':
                 element = 1;
                 break;
@@ -186,7 +204,7 @@ namespace {
             default:
                 return Form {};
             }
-            for (size_t index = 0; index + 1 < rest.size(); ++index) {
+            for (size_t index = atomic_pair ? 1 : 0; index + (atomic_pair ? 0 : 1) < rest.size(); ++index) {
                 if (rest[index] != 'A' && rest[index] != 'L') {
                     return Form {};
                 }

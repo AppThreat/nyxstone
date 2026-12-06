@@ -1572,6 +1572,53 @@ def test_arm_coprocessor_transfer_is_complete_for_its_first_word():
         assert access(insn).decomposed and access(insn).width_source == "first_word"
         assert access(insn).base.valid if hasattr(access(insn).base, "valid") else access(insn).base is not None
 
+AARCH64_PAIR_FEATURES = AARCH64_REVIEW_FEATURES + ",+lse128,+rcpc3,+lscp,+lsui"
+
+
+def test_aarch64_128_bit_atomics_and_rcpc3_pairs_are_decomposed():
+    # FEAT_LSE128 SWPP, LDCLRP and LDSETP, with the A, L and AL orderings, read and write 128 bits at [Xn] (Arm ARM,
+    # SWPP, LDCLRP, LDSETP); the register pair is read and written. FEAT_LRCPC3 LDIAPP and STILP transfer a pair of
+    # registers, 16 bytes of X registers or 8 of W registers; the post-indexed load adds the size of the pair and the
+    # pre-indexed store subtracts it (Arm ARM, LDIAPP, STILP); LDAPP has no offset (Arm ARM, LDAPP). Bytes: swpp x0, x1,
+    # [x2]; swppal x0, x1, [x2]; ldclrp; ldsetpa; ldiapp x0, x1, [x2]; ldiapp x0, x1, [x2], #16; ldiapp w0, w1, [x2];
+    # stilp x0, x1, [x2, #-16]!; stilp x0, x1, [x2]; ldapp x0, x1, [x2].
+    for hex_bytes in ("40802119", "4080e119", "40102119", "4030a119"):
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, hex_bytes)
+        assert (access(insn).direction.name, access(insn).width_bytes) == ("ReadWrite", 16), insn.assembly
+        assert access(insn).base.asm_name == "x2" and access(insn).decomposed
+        assert regs(insn.regs_read) >= {"x0", "x1", "x2"} and regs(insn.regs_written) >= {"x0", "x1"}
+    cases = (
+        ("401841d9", "Read", 16, None, 0),
+        ("400841d9", "Read", 16, 16, 0),
+        ("40184199", "Read", 8, None, 0),
+        ("400801d9", "Write", 16, -16, -16),
+        ("401801d9", "Write", 16, None, 0),
+        ("407841d9", "Read", 16, None, 0),
+    )
+    for hex_bytes, direction, width, offset, displacement in cases:
+        (insn,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, hex_bytes)
+        mem = access(insn)
+        assert (mem.direction.name, mem.width_bytes, mem.displacement) == (direction, width, displacement), insn.assembly
+        assert mem.base.asm_name == "x2" and mem.decomposed and insn.memory_incomplete is False
+        assert (mem.writeback_offset if mem.has_writeback_offset else None) == offset, insn.assembly
+
+
+def test_aarch64_unprivileged_pairs_scale_their_offset():
+    # FEAT_LSUI LDTP, STTP, LDTNP and STTNP address a pair at [Xn, #imm7 * size], size being 8 for X and 16 for Q
+    # registers (Arm ARM, LDTP, STTP, LDTNP, STTNP). Bytes: ldtp x0, x1, [x2, #16]; sttp x0, x1, [x2], #16;
+    # ldtnp x0, x1, [x2]; ldtp q0, q1, [x2, #-32]!; sttnp q0, q1, [x2].
+    (ldtp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400441e9")
+    assert (access(ldtp).displacement, access(ldtp).width_bytes) == (16, 16)
+    (sttp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400481e8")
+    assert access(sttp).direction.name == "Write" and access(sttp).writeback_offset == 16
+    assert access(sttp).displacement == 0
+    (ldtnp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400440e8")
+    assert (access(ldtnp).width_bytes, access(ldtnp).direction.name) == (16, "Read")
+    (pre,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "4004ffed")
+    assert (access(pre).displacement, access(pre).width_bytes, access(pre).writeback.name) == (-32, 32, "PreIndex")
+    (sttnp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400400ec")
+    assert (access(sttnp).direction.name, access(sttnp).width_bytes) == ("Write", 32)
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
