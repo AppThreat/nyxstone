@@ -1848,6 +1848,81 @@ def test_ppc_store_conditional_only_writes():
         (insn,) = decode("powerpc64le-linux-gnu", "", 0x1000, bytes(code).hex())
         assert (access(insn).direction.name, access(insn).width_bytes) == ("Write", width), asm
 
+def x86(hex_bytes, triple="x86_64-linux-gnu"):
+    (insn,) = decode(triple, "", 0x1000, hex_bytes)
+    return insn
+
+
+def test_x87_stores_to_a_register_and_conditional_moves():
+    # FST ST(i) and FSTP ST(i) copy ST(0) to ST(i), so ST(0) is read and ST(i) written; FSTP then pops the stack (Intel
+    # SDM, FST/FSTP: "Copy ST(0) to ST(i)"). FCMOVcc ST(0), ST(i) copies ST(i) to ST(0) when the condition holds on
+    # CF, ZF or PF, and leaves ST(0) as it was otherwise (Intel SDM, FCMOVcc), so it reads ST(i), ST(0) and EFLAGS and
+    # writes ST(0). Bytes: fst st(1) (dd d1); fstp st(1) (dd d9); fstp st(0) (dd d8); fcmovb st, st(1) (da c1);
+    # fcmovnb (db c1); fcmovu st, st(7) (da df); fcmovnu st, st(0) (db d8).
+    for hex_bytes in ("ddd1", "ddd9"):
+        insn = x86(hex_bytes)
+        assert "st" in regs(insn.regs_read) and "st(1)" in regs(insn.regs_written), insn.assembly
+        assert "st(1)" not in regs(insn.regs_read), insn.assembly
+    pop_to_top = x86("ddd8")
+    assert "st" in regs(pop_to_top.regs_read) and "st" in regs(pop_to_top.regs_written)
+    for hex_bytes, source in (("dac1", "st(1)"), ("dbc1", "st(1)"), ("dadf", "st(7)"), ("dbd8", "st")):
+        insn = x86(hex_bytes)
+        assert {source, "st", "flags"} <= regs(insn.regs_read), insn.assembly
+        assert "st" in regs(insn.regs_written), insn.assembly
+    for second in range(0xC0, 0xE0):
+        for first in (0xDA, 0xDB):
+            insn = x86(bytes([first, second]).hex())
+            assert insn.assembly.startswith("fcmov") and "flags" in regs(insn.regs_read)
+            assert {"st"} <= regs(insn.regs_written)
+
+
+def test_x86_arpl_cmpxchg_and_bound_operands():
+    # ARPL r/m16, r16 adjusts the RPL field of the destination, which it reads and writes, and sets ZF (Intel SDM,
+    # ARPL). CMPXCHG r/m, r compares the accumulator with the destination, so a register destination is read and
+    # written (Intel SDM, CMPXCHG). BOUND r, m reads the register and the bounds in memory and writes nothing (Intel
+    # SDM, BOUND). Bytes: arpl bx, cx (i386, 63 cb); cmpxchg cl, dl (0f b0 d1); bound eax, [edi+10] (62 47 0a);
+    # bound ax, [edi+2] (66 62 47 02).
+    arpl = x86("63cb", "i386-linux-gnu")
+    assert {"bx", "cx"} <= regs(arpl.regs_read) and "bx" in regs(arpl.regs_written)
+    assert "flags" in regs(arpl.regs_written)
+    cmpxchg = x86("0fb0d1")
+    assert {"cl", "dl", "al"} <= regs(cmpxchg.regs_read) and {"cl", "al", "flags"} <= regs(cmpxchg.regs_written)
+    for hex_bytes, register in (("62470a", "eax"), ("66624702", "ax")):
+        bound = x86(hex_bytes, "i386-linux-gnu")
+        assert register in regs(bound.regs_read) and register not in regs(bound.regs_written), bound.assembly
+        assert regs(bound.regs_written) == set()
+
+
+def test_x86_sysret_returns_and_segment_registers_move_on_the_stack():
+    # SYSRET loads RIP from RCX and RFLAGS from R11 and sets CS and SS for user mode (Intel SDM, SYSRET); it is
+    # reported as a return, the kind that fits control going back to the caller. PUSH Sreg reads the segment register
+    # and POP Sreg loads it (Intel SDM, PUSH, POP). Bytes: sysret (0f 07); sysretq (48 0f 07); push fs (0f a0); push gs
+    # (0f a8); pop fs (0f a1); pop gs (0f a9); on i386 push and pop of es, cs, ss, ds (06 0e 16 1e, 07 17 1f), and with
+    # 66.
+    for hex_bytes in ("0f07", "480f07"):
+        sysret = x86(hex_bytes)
+        assert sysret.kind.name == "Return" and sysret.is_return
+        assert {"rcx", "r11"} <= regs(sysret.regs_read) and {"rip", "flags", "cs", "ss"} <= regs(sysret.regs_written)
+    for hex_bytes, segment in (("0fa0", "fs"), ("0fa8", "gs")):
+        assert segment in regs(x86(hex_bytes).regs_read), hex_bytes
+    for hex_bytes, segment in (("0fa1", "fs"), ("0fa9", "gs")):
+        assert segment in regs(x86(hex_bytes).regs_written), hex_bytes
+    for prefix in ("", "66"):
+        for opcode, segment in (("06", "es"), ("0e", "cs"), ("16", "ss"), ("1e", "ds")):
+            assert segment in regs(x86(prefix + opcode, "i386-linux-gnu").regs_read), opcode
+        for opcode, segment in (("07", "es"), ("17", "ss"), ("1f", "ds")):
+            assert segment in regs(x86(prefix + opcode, "i386-linux-gnu").regs_written), opcode
+
+
+def test_x86_segment_override_survives_a_rex_prefix():
+    # A REX prefix that does not come right before the opcode is ignored, and the legacy prefixes around it still apply
+    # (Intel SDM Vol. 2, 2.2.1). Bytes: fs xlatb (64 d7); rex fs xlatb (40 64 d7); fs rex xlatb (64 40 d7).
+    for hex_bytes in ("64d7", "4064d7", "6440d7"):
+        assert access(x86(hex_bytes)).segment.asm_name == "fs", hex_bytes
+    # Outside 64-bit mode 0x40 is `inc eax`, which ends the prefixes.
+    (inc, xlat) = decode("i386-linux-gnu", "", 0x1000, "40d7")
+    assert inc.assembly == "inc eax" and access(xlat).segment.asm_name == ""
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

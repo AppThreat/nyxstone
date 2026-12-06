@@ -231,6 +231,12 @@ namespace {
             case 0x67:
                 break;
             default:
+                // A REX prefix that does not come right before the opcode is ignored, and the legacy prefixes
+                // around it still apply (Intel SDM Vol. 2, 2.2.1, REX prefixes). Outside 64-bit mode 0x40 to 0x4F
+                // are the opcodes of `inc` and `dec`.
+                if (byte >= 0x40 && byte <= 0x4F && ctx.triple.getArch() == llvm::Triple::x86_64) {
+                    break;
+                }
                 return segment;
             }
         }
@@ -287,6 +293,90 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             add_register(out.regs_read, ctx.regs.get(ctx.regs.find("ST1")), true);
         }
         note_target_code(out, "x87_top");
+    }
+
+    // `fst st(i)` and `fstp st(i)` copy ST(0) to ST(i), and the second pops the stack (Intel SDM, FST, FSTP). LLVM's
+    // tables list ST(i) as a source and leave ST(0) out. The pop is not reported, as for `faddp`.
+    if (name_in(name, { "ST_Frr", "ST_FPrr" }) && ctx.is_reg(0)) {
+        const RegisterRef& destination = ctx.regs.get(ctx.reg_id(0));
+        const RegisterRef& top = ctx.regs.get(ctx.regs.find("ST0"));
+        out.operands[0].is_def = true;
+        out.operands[0].is_use = destination == top;
+        if (!(destination == top)) {
+            out.regs_read.erase(
+                std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                    [&](const RegisterAccess& entry) { return entry.reg == destination && !entry.implicit; }),
+                out.regs_read.end());
+        }
+        add_register(out.regs_written, destination, false);
+        add_register(out.regs_read, top, true);
+        note_target_code(out, "x87_top");
+    }
+
+    // `fcmovcc st, st(i)` copies ST(i) to ST(0) if the condition holds on EFLAGS (CF, ZF or PF), so it reads ST(i),
+    // ST(0), which stays as it was otherwise, and the flags, and writes ST(0) (Intel SDM, FCMOVcc).
+    if (name.starts_with("CMOV") && name.ends_with("_F")) {
+        const RegisterRef& top = ctx.regs.get(ctx.regs.find("ST0"));
+        add_register(out.regs_read, top, true);
+        add_register(out.regs_written, top, true);
+        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("EFLAGS")), true);
+        note_target_code(out, "x87_top");
+    }
+
+    // `arpl r/m16, r16` reads and may write the destination and sets ZF (Intel SDM, ARPL).
+    if (name.starts_with("ARPL")) {
+        if (ctx.is_reg(0)) {
+            add_register(out.regs_read, ctx.regs.get(ctx.reg_id(0)), false);
+        }
+        add_register(out.regs_written, ctx.regs.get(ctx.regs.find("EFLAGS")), true);
+    }
+
+    // `cmpxchg r/m, r` compares AL, AX, EAX or RAX with the destination, so a register destination is read as well as
+    // written (Intel SDM, CMPXCHG).
+    if (name.starts_with("CMPXCHG") && !name.starts_with("CMPXCHG8B") && !name.starts_with("CMPXCHG16B")
+        && name.ends_with("rr") && ctx.is_reg(0)) {
+        add_register(out.regs_read, ctx.regs.get(ctx.reg_id(0)), false);
+        out.operands[0].is_use = true;
+    }
+
+    // `bound r, m` reads the register and compares it with the bounds in memory; it writes nothing but raises #BR
+    // (Intel SDM, BOUND).
+    if (name.starts_with("BOUNDS") && ctx.is_reg(0)) {
+        const RegisterRef& checked = ctx.regs.get(ctx.reg_id(0));
+        out.regs_written.erase(std::remove_if(out.regs_written.begin(), out.regs_written.end(),
+                                   [&](const RegisterAccess& entry) { return entry.reg == checked; }),
+            out.regs_written.end());
+        add_register(out.regs_read, checked, false);
+        out.operands[0].is_def = false;
+        out.operands[0].is_use = true;
+    }
+
+    // `sysret` returns from a system call: it loads RIP from RCX and RFLAGS from R11 and sets CS and SS from
+    // IA32_STAR for user code (Intel SDM, SYSRET). The header's kinds have no privilege-level return, and Return is the
+    // closest: control goes back to the instruction after the `syscall`, as it does for `ret` and `iret`.
+    if (name_in(name, { "SYSRET", "SYSRET64", "SYSRETL", "SYSRETQ" })) {
+        out.is_return = true;
+        out.is_indirect_branch = false;
+        note_target_code(out, "flag:return");
+        for (const char* source : { "RCX", "R11" }) {
+            add_register(out.regs_read, ctx.regs.get(ctx.regs.find(source)), true);
+        }
+        for (const char* target : { "RIP", "EFLAGS", "CS", "SS" }) {
+            add_register(out.regs_written, ctx.regs.get(ctx.regs.find(target)), true);
+        }
+    }
+
+    // `push fs` reads a segment register and `pop fs` writes one (Intel SDM, PUSH, POP). The name carries the register
+    // after the mnemonic: PUSHFS64, POPGS32, PUSHES16.
+    if (starts_with_any(name, { "PUSH", "POP" })) {
+        const llvm::StringRef rest = name.drop_front(name.starts_with("PUSH") ? 4 : 3);
+        for (const char* segment : { "CS", "DS", "ES", "FS", "GS", "SS" }) {
+            if (rest.starts_with(segment)
+                && rest.drop_front(2).find_first_not_of("0123456789") == llvm::StringRef::npos) {
+                add_register(name.starts_with("PUSH") ? out.regs_read : out.regs_written,
+                    ctx.regs.get(ctx.regs.find(segment)), true);
+            }
+        }
     }
 
     // `emms` marks the x87 stack empty by setting the tag word to all ones (Intel SDM, EMMS). It changes no value in
