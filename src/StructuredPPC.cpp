@@ -32,8 +32,8 @@ namespace {
             { "LFDX", 8 }, { "LXSDX", 8 }, { "LXSSPX", 4 }, { "LXVX", 16 }, { "LXVD2X", 16 }, { "LXVW4X", 16 },
             { "LXVH8X", 16 }, { "LXVB16X", 16 }, { "LXVDSX", 8 }, { "LVX", 16 }, { "LVXL", 16 }, { "LVEBX", 1 },
             { "LVEHX", 2 }, { "LVEWX", 4 }, { "LDBRX", 8 }, { "LWBRX", 4 }, { "LHBRX", 2 }, { "LDARX", 8 },
-            { "LWARX", 4 }, { "LHARX", 2 }, { "LBARX", 1 }, { "LFIWAX", 4 }, { "LFIWZX", 4 }, { "STBX", 1 },
-            { "STHX", 2 }, { "STWX", 4 }, { "STDX", 8 }, { "STFSX", 4 }, { "STFDX", 8 }, { "STXSDX", 8 },
+            { "LWARX", 4 }, { "LHARX", 2 }, { "LBARX", 1 }, { "LQARX", 16 }, { "LFIWAX", 4 }, { "LFIWZX", 4 },
+            { "STBX", 1 }, { "STHX", 2 }, { "STWX", 4 }, { "STDX", 8 }, { "STFSX", 4 }, { "STFDX", 8 }, { "STXSDX", 8 },
             { "STXSSPX", 4 }, { "STXVX", 16 }, { "STXVD2X", 16 }, { "STXVW4X", 16 }, { "STXVH8X", 16 },
             { "STXVB16X", 16 }, { "STVX", 16 }, { "STVXL", 16 }, { "STVEBX", 1 }, { "STVEHX", 2 }, { "STVEWX", 4 },
             { "STDBRX", 8 }, { "STWBRX", 4 }, { "STHBRX", 2 }, { "STDCX", 8 }, { "STWCX", 4 }, { "STHCX", 2 },
@@ -125,6 +125,12 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
     if (ctx.name.starts_with("STBCX") || ctx.name.starts_with("STHCX") || ctx.name.starts_with("STWCX")
         || ctx.name.starts_with("STDCX")) {
         access.direction = AccessDirection::Write;
+    }
+    // A load-and-reserve loads and sets a reservation, it does not write memory (Power ISA Book II, Load Word And
+    // Reserve Indexed); LLVM flags it as both a load and a store.
+    if (ctx.name.starts_with("LBARX") || ctx.name.starts_with("LHARX") || ctx.name.starts_with("LWARX")
+        || ctx.name.starts_with("LDARX") || ctx.name.starts_with("LQARX")) {
+        access.direction = AccessDirection::Read;
     }
     const Resolved resolved = resolve(ctx.name);
     if (resolved.width != 0) {

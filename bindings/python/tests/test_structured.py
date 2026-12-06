@@ -2219,6 +2219,19 @@ def test_x86_cmpxchg_byte_mov_to_segment_and_pushaw_follow_the_manual():
     assert access(popa).base.asm_name == "esp" and access(popa).width_bytes == 16
 
 
+def test_ppc_load_and_reserve_only_reads():
+    # Load And Reserve Indexed loads from the address and sets a reservation, and does not write memory (Power ISA
+    # Book II, 4.4.1 Load And Reserve and Store Conditional Instructions: lbarx, lharx, lwarx, ldarx, lqarx). The
+    # widths are 1, 2, 4, 8 and 16 bytes. Bytes (ppc64le): a830a47c is ldarx 5, 4, 6; the others are the forms of
+    # lbarx, lharx, lwarx and lqarx with RT 4, RA 5 and RB 6.
+    for code, width in (("6830857c", 1), ("e830857c", 2), ("2830857c", 4), ("a830857c", 8), ("2832857c", 16)):
+        (insn,) = decode("powerpc64le-linux-gnu", "+vsx,+power8-vector,+altivec", 0x1000, code)
+        mem = access(insn)
+        assert (mem.direction.name, mem.width_bytes, mem.base.asm_name, mem.index.asm_name) == ("Read", width, "r5", "r6")
+    (ldarx,) = decode("powerpc64le-linux-gnu", "", 0x1000, "a830a47c")
+    assert access(ldarx).direction.name == "Read" and access(ldarx).width_bytes == 8
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
