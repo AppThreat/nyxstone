@@ -120,6 +120,10 @@ void remove_implicit_register(std::vector<RegisterAccess>& list, unsigned reg);
 /// memory-typed operand and no register operand besides the predicate.
 bool is_ordering_only(const Context& ctx);
 
+/// VFPExpandImm of the Arm ARM: the 8-bit floating-point immediate of `vmov` and `fmov` as the bit pattern of a number
+/// with `exponent_bits` and `fraction_bits` (5 and 10 for half, 8 and 23 for single, 11 and 52 for double precision).
+uint64_t vfp_expand_immediate(uint64_t imm8, unsigned exponent_bits, unsigned fraction_bits);
+
 /// Whether the opcode name is one of `names`.
 bool name_in(llvm::StringRef name, std::initializer_list<const char*> names);
 

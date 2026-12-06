@@ -2047,6 +2047,115 @@ def test_x86_segment_override_survives_a_rex_prefix():
     (inc, xlat) = decode("i386-linux-gnu", "", 0x1000, "40d7")
     assert inc.assembly == "inc eax" and access(xlat).segment.asm_name == ""
 
+A64 = "aarch64-linux-gnu"
+A64_FEATURES = "+v9.5a,+mte,+sve,+sme,+pauth,+lse,+fp8"
+
+
+def a64(text, address=0x1000):
+    """One AArch64 instruction, assembled by Nyxstone itself and decoded again."""
+    nyx = Nyxstone(A64, features=A64_FEATURES)
+    code = list(bytes(nyx.assemble(text, address)))
+    return nyx.disassemble_to_structured(code, address, 0)[0]
+
+
+def test_aarch64_dc_zva_gva_and_gzva_write_a_block():
+    # DC ZVA, DC GVA and DC GZVA are SYS #3, C7, C4, #1, #3 and #4 (Arm ARM, DC ZVA, DC GVA, DC GZVA). Each writes the
+    # block that contains the address in Xt: zeros, allocation tags, or both. The size of the block is in DCZID_EL0, so the
+    # width is unknown. DC GVA sets allocation tags only. Bytes: dc zva, x0 (20740bd5).
+    zva = decode(A64, A64_FEATURES, 0x1000, "20740bd5")[0]
+    mem = access(zva)
+    assert (mem.direction.name, mem.base.asm_name, mem.width_bytes, mem.width_source) == ("Write", "x0", 0, "dczid_block")
+    assert zva.may_store and not mem.allocation_tags_only
+    gva, gzva = a64("dc gva, x1"), a64("dc gzva, x2")
+    assert (access(gva).base.asm_name, access(gva).allocation_tags_only) == ("x1", True)
+    assert (access(gzva).base.asm_name, access(gzva).allocation_tags_only) == ("x2", False)
+    # DC CIVAC, a maintenance by address, is not a data write.
+    assert not a64("dc civac, x0").memory
+
+
+def test_aarch64_logical_immediates_shifts_and_extends_are_decoded():
+    # DecodeBitMasks (Arm ARM, AND (immediate)): 0xff00 is eight ones rotated left by 8 and 0x5555555555555555 is a
+    # two-bit element of one 1, repeated. ADD (shifted register) and ADD (extended register) keep a shift or extend kind
+    # and an amount.
+    assert _values(a64("and x0, x1, #0xff00")) == [(0xFF00, "bitmask_immediate", "")]
+    assert _values(a64("orr w0, w1, #0xff00ff00")) == [(0xFF00FF00, "bitmask_immediate", "")]
+    assert _values(a64("and x0, x1, #0x5555555555555555")) == [(0x5555555555555555, "bitmask_immediate", "")]
+    assert _values(a64("eor x0, x1, #0xfffffffffffffffe")) == [(-2, "bitmask_immediate", "")]
+    assert _values(a64("add x0, x1, x2, lsl #3")) == [(3, "shift_amount", "lsl")]
+    assert _values(a64("orn x0, x1, x2, ror #3")) == [(3, "shift_amount", "ror")]
+    assert _values(a64("add x0, x1, w2, uxtw #2")) == [(2, "extend_amount", "uxtw")]
+    assert _values(a64("add x0, x1, w2, sxtw #1")) == [(1, "extend_amount", "sxtw")]
+
+
+def test_aarch64_condition_codes_have_values_and_names():
+    # The condition field of CSEL, CCMP, FCSEL and B.cond: EQ 0, NE 1, HS 2, LO 3 (Arm ARM, Condition codes table).
+    # CCMP also has the flag value nzcv.
+    csel = a64("csel x0, x1, x2, ne")
+    assert [(op.value, op.value_meaning, op.value_name) for op in csel.operands if op.has_value] == [(1, "condition", "ne")]
+    ccmp = a64("ccmp x0, x1, #4, hs")
+    assert [(op.value, op.value_meaning, op.value_name) for op in ccmp.operands if op.has_value] == [
+        (4, "nzcv", ""), (2, "condition", "hs")]
+    fcsel = a64("fcsel d0, d1, d2, lo")
+    assert [op.value for op in fcsel.operands if op.value_meaning == "condition"] == [3]
+    bne = a64("b.ne #8")
+    assert [(op.value, op.value_name) for op in bne.operands if op.value_meaning == "condition"] == [(1, "ne")]
+
+
+def test_aarch64_bit_fields_and_move_wide_shifts_are_decoded():
+    # UBFX is UBFM with immr = lsb and imms = lsb + width - 1, UBFIZ has immr = -lsb mod size and imms = width - 1; LSL,
+    # LSR and ASR are UBFM and SBFM aliases (Arm ARM, UBFM, SBFM, BFM). MOVZ, MOVN and MOVK shift a 16-bit immediate by
+    # 0, 16, 32 or 48 (Arm ARM, MOVZ).
+    for text in ("ubfx x0, x1, #4, #8", "ubfiz x0, x1, #4, #8", "bfi x0, x1, #4, #8", "bfxil x0, x1, #4, #8",
+                 "bfc x0, #4, #8", "sbfx w0, w1, #4, #8"):
+        values = _values(a64(text))
+        assert [v[:2] for v in values] == [(4, "bitfield_lsb"), (8, "bitfield_width")], text
+    assert _values(a64("sxtb x0, w1")) == [(0, "bitfield_lsb", ""), (8, "bitfield_width", "")]
+    assert _values(a64("lsl x0, x1, #4")) == [(4, "shift_amount", "lsl")]
+    assert _values(a64("lsr x0, x1, #4")) == [(4, "shift_amount", "lsr")]
+    assert _values(a64("asr w0, w1, #4")) == [(4, "shift_amount", "asr")]
+    assert _values(a64("movk x0, #1, lsl #48")) == [(48, "shift_amount", "lsl")]
+
+
+def test_aarch64_floating_point_and_vector_immediates_are_decoded():
+    # VFPExpandImm: 1.5 is 0x3ff8000000000000 as a double, -2.0 is 0xc0000000 as a single and 1.5 is 0x3e00 as a half
+    # (Arm ARM, FMOV (scalar, immediate)). AdvSIMDExpandImm (Arm ARM, MOVI): LSL shifts imm8, MSL shifts it in ones,
+    # and `movi d0` turns each bit of imm8 into a byte.
+    assert _values(a64("fmov d0, #1.5")) == [(0x3FF8000000000000, "float_bits", "")]
+    assert _values(a64("fmov s0, #-2.0")) == [(0xC0000000, "float_bits", "")]
+    assert _values(a64("fmov h0, #1.5")) == [(0x3E00, "float_bits", "")]
+    assert _values(a64("fmov v0.4s, #1.5")) == [(0x3FC00000, "float_bits", "")]
+    assert _values(a64("movi v0.4s, #0x12, lsl #8")) == [(0x1200, "modified_immediate", ""), (8, "shift_amount", "lsl")]
+    assert _values(a64("movi v0.4s, #0x12, msl #8")) == [(0x12FF, "modified_immediate", ""), (8, "shift_amount", "msl")]
+    assert _values(a64("movi v0.8b, #0x12")) == [(0x12, "modified_immediate", "")]
+    value, meaning, _ = _values(a64("movi d0, #0xff00ff00ff00ff00"))[0]
+    assert meaning == "modified_immediate" and value & 0xFFFFFFFFFFFFFFFF == 0xFF00FF00FF00FF00
+
+
+def test_aarch64_system_registers_have_encodings_and_names():
+    # TPIDR_EL0 is S3_3_C13_C0_2 and NZCV is S3_3_C4_C2_0 (Arm ARM, System registers). LLVM keeps op0 - 2, op1, CRn, CRm
+    # and op2 below a set bit 15. A register without a name prints in the generic form and has no value_name.
+    def system(text):
+        insn = a64(text)
+        return [(op.value, op.value_name) for op in insn.operands if op.value_meaning == "system_register"]
+
+    def encoding(op0, op1, crn, crm, op2):
+        return 0x8000 | ((op0 - 2) << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
+
+    assert system("mrs x0, tpidr_el0") == [(encoding(3, 3, 13, 0, 2), "tpidr_el0")]
+    assert system("msr tpidr_el0, x1") == [(encoding(3, 3, 13, 0, 2), "tpidr_el0")]
+    assert system("mrs x0, nzcv") == [(encoding(3, 3, 4, 2, 0), "nzcv")]
+    assert system("msr s3_3_c4_c5_6, x1") == [(encoding(3, 3, 4, 5, 6), "")]
+
+
+def test_aarch64_adr_and_adrp_targets():
+    # ADR adds the immediate to the address of the instruction and ADRP adds it, in pages, to the address with the low 12
+    # bits cleared (Arm ARM, ADR, ADRP). Bytes: adr x0, #8 at 0x1000 (40000010), adrp x0, #0x1000 at 0x1fff (000000b0).
+    (adr,) = decode(A64, A64_FEATURES, 0x1000, "40000010")
+    assert [op.target for op in adr.operands if op.has_target] == [0x1008]
+    (adrp,) = decode(A64, A64_FEATURES, 0x1FFF, "000000b0")
+    assert [op.target for op in adrp.operands if op.has_target] == [0x2000]
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

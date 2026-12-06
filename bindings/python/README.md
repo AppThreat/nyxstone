@@ -134,7 +134,8 @@ Each result carries:
 - the memory accesses, each split into base, index, scale, displacement, segment, direction, writeback and width in
   bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand`, `list`, `element` for
   a NEON lane access, `first_word` for an ARM coprocessor transfer or `size_register` for an AArch64 memory copy or
-  set, whose byte count is in a register);
+  set, whose byte count is in a register, or `dczid_block` for `dc zva`, `dc gva` and `dc gzva`, whose block size is in
+  DCZID_EL0);
 - for a memory access with writeback, `writeback_offset` (the decoded amount the base changes by, `None` when a
   register supplies it, in which case that register's operand has the role `writeback_offset`) on ARM, Thumb and
   AArch64, for pre-indexed, post-indexed and block forms alike;
@@ -154,7 +155,10 @@ Each result carries:
   `asr`, `lsr`, `ssat`, `usat` and `pkh` (`shift_amount`), `byte_offset` for the stack-pointer adds and subtracts,
   `saturate_width`, `bitfield_lsb` (with `value_width` for `bfc` and `bfi`) and `bitfield_width`, `rotation` for the
   extensions, `coprocessor_opcode` and the register fields of `mcr`, `mrc`, `cdp`, `mcrr` and `mrrc`,
-  `modified_immediate` and `float_bits` for NEON and VFP immediates, and `fraction_bits` for fixed-point `vcvt`;
+  `modified_immediate` and `float_bits` for NEON and VFP immediates, and `fraction_bits` for fixed-point `vcvt`. On AArch64 the same fields give logical immediates
+  (`bitmask_immediate`), shifted and extended register operands (`shift_amount`, `extend_amount`), condition codes
+  (`condition` with the name in `value_name`, and `nzcv`), bit-field `bitfield_lsb` and `bitfield_width`, the shifts of
+  `movz`, `movn` and `movk`, `fmov` and vector immediates, and `system_register` with its name in `value_name`;
 - for 32-bit ARM the condition code and the position in a Thumb IT block, and for MIPS whether the instruction sits in
   a delay slot;
 - `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so

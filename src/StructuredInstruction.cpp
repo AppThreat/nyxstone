@@ -78,6 +78,17 @@ namespace {
     }
 } // namespace
 
+uint64_t vfp_expand_immediate(uint64_t imm8, unsigned exponent_bits, unsigned fraction_bits)
+{
+    const uint64_t sign = (imm8 >> 7) & 1;
+    const bool b6 = ((imm8 >> 6) & 1) != 0;
+    const unsigned middle_bits = exponent_bits - 3;
+    const uint64_t exponent = ((b6 ? 0 : uint64_t { 1 }) << (exponent_bits - 1))
+        | ((b6 ? (uint64_t { 1 } << middle_bits) - 1 : 0) << 2) | ((imm8 >> 4) & 3);
+    const uint64_t fraction = (imm8 & 0xf) << (fraction_bits - 4);
+    return (sign << (exponent_bits + fraction_bits)) | (exponent << fraction_bits) | fraction;
+}
+
 // Register tuples (`X0_X1`, `R0_R1`, `D0_D1`, `LR_XZR`, `X10_PD`, PPC register pairs) are super-registers in LLVM's
 // tables but not registers that code names, so the family search skips them. A tuple's name joins the names of two
 // registers with underscores.

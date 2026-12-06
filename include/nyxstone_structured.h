@@ -97,12 +97,25 @@ struct StructuredOperand {
     /// `modified_immediate` (the value of a NEON `vmov`, `vmvn`, `vorr` or `vbic` immediate as the assembler writes it:
     /// the element for `.i8`, `.i16` and `.i32`, the 64 bits for `.i64`, as a signed number), `float_bits` (the IEEE
     /// bit pattern of a `vmov.f32` or VFP `vmov` immediate) and `fraction_bits` (the number of fraction bits of a
-    /// `vcvt` between floating point and fixed point).
+    /// `vcvt` between floating point and fixed point) More AArch64 meanings: `bitmask_immediate` (a logical
+    /// immediate, decoded from `N:immr:imms` to the mask at the width of the register, as a signed number for a 64-bit
+    /// register), `shift_amount` also for shifted-register operands (with `shift` `lsl`, `lsr`, `asr` or `ror`), for
+    /// the `lsl`, `lsr` and `asr` aliases of the bit-field moves and for the `lsl` of `movz`, `movn` and `movk`,
+    /// `extend_amount` for extended-register operands (`shift` is then the extend kind, `uxtb` to `sxtx`), `condition`
+    /// (0 to 15 with `value_name` `eq` to `nv`), `nzcv` (the flags a failed `ccmp` sets), `bitfield_lsb` with
+    /// `value_width` and `bitfield_width` (of `ubfx`, `sbfx`, `bfi`, `bfxil`, `ubfiz`, `sbfiz`, `bfc` and the extension
+    /// aliases), `modified_immediate` and `float_bits` for vector and scalar immediates (the bit pattern for `fmov`),
+    /// and `system_register` (the 16-bit encoding that LLVM keeps: bit 15 set, then op0 - 2, op1, CRn, CRm and op2 in
+    /// 1, 3, 4, 4 and 3 bits, with the register's name in `value_name`).
     bool has_value = false;
     int64_t value = 0;
     std::string value_meaning;
     /// For the meaning `bitfield_lsb`: the width of the bit field in bits.
     int64_t value_width = 0;
+    /// The name of the value where it has one: the condition code of `condition` (`ne`, `hs`, `lo`) and the system
+    /// register of `system_register` (`tpidr_el0`; empty where LLVM knows no name and the generic `s3_3_c4_c5_6` is
+    /// printed).
+    std::string value_name;
     /// For a shifted operand: the shift (`lsl`, `lsr`, `asr`, `ror`, `rrx`), empty otherwise.
     std::string shift;
 };
@@ -148,7 +161,8 @@ struct MemoryAccess {
     /// NEON lane or replicating access times the number of registers of the structure), `first_word` (an ARM
     /// coprocessor transfer, whose extent the coprocessor decides: the width is that of its first word),
     /// `size_register` (the byte count of an AArch64 memory copy or set is in a register, the operand with the role
-    /// `size`, and `width_bytes` is 0) or empty when unknown.
+    /// `size`, and `width_bytes` is 0), `dczid_block` (the block of an AArch64 `dc zva`, `dc gva` or `dc gzva`, whose
+    /// size the system register DCZID_EL0 gives, and `width_bytes` is 0) or empty when unknown.
     std::string width_source;
     /// The constant that writeback adds to the base register, in bytes and signed, when `writeback` is not `None` and
     /// the amount is known. For `PreIndex` it is the displacement. For `PostIndex` it is the decoded post-index

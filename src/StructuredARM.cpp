@@ -423,21 +423,6 @@ namespace {
         return found;
     }
 
-    // VFPExpandImm of the Arm ARM: the 8-bit immediate as the bit pattern of a single-precision or double-precision
-    // number.
-    uint64_t vfp_expand_immediate(uint64_t imm8, bool is_double)
-    {
-        const uint64_t sign = (imm8 >> 7) & 1;
-        const uint64_t exp_top = ((imm8 >> 6) & 1) == 0 ? 1 : 0;
-        const uint64_t replicated = ((imm8 >> 6) & 1) != 0 ? (is_double ? 0xff : 0x1f) : 0;
-        const uint64_t mid = (imm8 >> 4) & 3;
-        const uint64_t frac = imm8 & 0xf;
-        if (is_double) {
-            return (sign << 63) | (((exp_top << 10) | (replicated << 2) | mid) << 52) | (frac << 48);
-        }
-        return (sign << 31) | (((exp_top << 7) | (replicated << 2) | mid) << 23) | (frac << 19);
-    }
-
     // AdvSIMDExpandImm of the Arm ARM for the packed `op:cmode:imm8` operand of the NEON modified immediates, as the
     // assembler writes it: the element of 8, 16 or 32 bits, or the 64 bits of `vmov.i64`. A `cmode` of 0xf is the
     // single-precision value of VFPExpandImm, as its bit pattern.
@@ -477,7 +462,7 @@ namespace {
             return static_cast<int64_t>(bytes);
         }
         is_float = true;
-        return static_cast<int64_t>(vfp_expand_immediate(imm8, false));
+        return static_cast<int64_t>(vfp_expand_immediate(imm8, 8, 23));
     }
 
     // The immediate fields that LLVM keeps as plain or packed numbers: shifts of zero that mean 32, the scaled stack
@@ -588,7 +573,10 @@ namespace {
         if (name_in(ctx.name, { "FCONSTS", "FCONSTD", "FCONSTH" }) && last >= 0) {
             const uint64_t imm8 = static_cast<uint64_t>(ctx.imm(static_cast<unsigned>(last))) & 0xff;
             set_value(out, static_cast<unsigned>(last),
-                static_cast<int64_t>(vfp_expand_immediate(imm8, ctx.name == "FCONSTD")), "float_bits");
+                static_cast<int64_t>(ctx.name == "FCONSTD" ? vfp_expand_immediate(imm8, 11, 52)
+                        : ctx.name == "FCONSTH"            ? vfp_expand_immediate(imm8, 5, 10)
+                                                           : vfp_expand_immediate(imm8, 8, 23)),
+                "float_bits");
         }
         // The conversions between floating point and fixed point. NEON gives the number of fraction bits, the VFP forms
         // the field `size - fraction bits` (Arm ARM, VCVT (between floating-point and fixed-point)).

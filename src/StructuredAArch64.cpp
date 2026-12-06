@@ -13,7 +13,9 @@
 #pragma GCC diagnostic pop
 
 #include <algorithm>
+#include <cctype>
 #include <iterator>
+#include <vector>
 
 namespace nyxstone::structured {
 
@@ -377,6 +379,226 @@ namespace {
     // The memory tagging extension and the pointer-authenticated loads: `stg`, `stzg`, `st2g`, `stz2g`, `stgp`,
     // `ldg`, `ldraa` and `ldrab`. The offset immediate is scaled by the 16-byte tag granule (8 bytes for `ldraa` and
     // `ldrab`), and the base is the register that precedes the immediate.
+    void set_value(StructuredInstruction& out, unsigned operand, int64_t value, const char* meaning,
+        const char* shift = "", const std::string& value_name = "")
+    {
+        if (operand < out.operands.size()) {
+            out.operands[operand].has_value = true;
+            out.operands[operand].value = value;
+            out.operands[operand].value_meaning = meaning;
+            out.operands[operand].shift = shift;
+            out.operands[operand].value_name = value_name;
+        }
+    }
+
+    // DecodeBitMasks of the Arm ARM for the logical immediates, from `N:immr:imms`. False for a reserved encoding.
+    bool decode_logical_immediate(uint32_t encoded, unsigned register_bits, uint64_t& result)
+    {
+        const unsigned pattern = (((encoded >> 12) & 1) << 6) | (~encoded & 0x3f);
+        if (pattern == 0) {
+            return false;
+        }
+        const unsigned size = 1U << llvm::Log2_32(pattern);
+        const unsigned ones = (encoded & 0x3f) & (size - 1);
+        const unsigned rotation = ((encoded >> 6) & 0x3f) & (size - 1);
+        const uint64_t element = ones + 1 == 64 ? ~uint64_t { 0 } : (uint64_t { 1 } << (ones + 1)) - 1;
+        const uint64_t size_mask = size == 64 ? ~uint64_t { 0 } : (uint64_t { 1 } << size) - 1;
+        result = rotation == 0 ? element : ((element >> rotation) | (element << (size - rotation))) & size_mask;
+        for (unsigned width = size; width < 64; width <<= 1) {
+            result |= result << width;
+        }
+        if (register_bits == 32) {
+            result &= 0xffffffff;
+        }
+        return true;
+    }
+
+    const char* shift_type_name(int64_t type)
+    {
+        static const char* const NAMES[] = { "lsl", "lsr", "asr", "ror", "msl" };
+        return type >= 0 && type < 5 ? NAMES[type] : "";
+    }
+
+    // The immediates of an instruction that are no registers, in operand order.
+    std::vector<unsigned> immediate_operands(const Context& ctx)
+    {
+        std::vector<unsigned> found;
+        for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+            if (ctx.is_imm(index)) {
+                found.push_back(index);
+            }
+        }
+        return found;
+    }
+
+    // The mnemonic of the printed instruction, in lower case.
+    std::string printed_mnemonic(const Context& ctx)
+    {
+        const llvm::StringRef text = ctx.text.trim();
+        return text.substr(0, text.find_first_of(" \t")).lower();
+    }
+
+    // The operand `index` of the printed instruction, trimmed.
+    std::string printed_operand(const Context& ctx, unsigned index)
+    {
+        llvm::StringRef text = ctx.text.trim();
+        const size_t space = text.find_first_of(" \t");
+        if (space == llvm::StringRef::npos) {
+            return "";
+        }
+        text = text.substr(space);
+        llvm::SmallVector<llvm::StringRef, 6> parts;
+        text.split(parts, ',');
+        return index < parts.size() ? parts[index].trim().str() : "";
+    }
+
+    // The values that the instruction encodings keep packed or in other units: logical immediates, shifted and
+    // extended registers, condition codes, bit fields, move-wide shifts, floating-point and vector immediates and
+    // system registers (Arm ARM, descriptions of the instructions).
+    void decode_operand_values(Context& ctx, StructuredInstruction& out)
+    {
+        static const char* const CONDITIONS[]
+            = { "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv" };
+        static const char* const EXTENDS[] = { "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx" };
+        const llvm::StringRef name = ctx.name;
+        const std::vector<unsigned> immediates = immediate_operands(ctx);
+        const unsigned count = static_cast<unsigned>(immediates.size());
+        const bool wide = name.contains("X");
+        const unsigned register_bits = wide ? 64 : 32;
+
+        if (name_in(name, { "ANDWri", "ANDXri", "ANDSWri", "ANDSXri", "EORWri", "EORXri", "ORRWri", "ORRXri" })
+            && count >= 1) {
+            uint64_t mask = 0;
+            if (decode_logical_immediate(static_cast<uint32_t>(ctx.imm(immediates[count - 1])), register_bits, mask)) {
+                set_value(out, immediates[count - 1], static_cast<int64_t>(mask), "bitmask_immediate");
+            }
+        }
+
+        // The shifted-register and extended-register forms keep the kind in the high bits of the last operand.
+        if (name.size() > 3 && count >= 1) {
+            const llvm::StringRef stem = name.drop_back(3);
+            const llvm::StringRef tail = name.take_back(3);
+            const bool shifted_form = tail == "Wrs" || tail == "Xrs";
+            const llvm::StringRef base = stem.drop_back(0);
+            if (shifted_form
+                && name_in(
+                    base, { "ADD", "ADDS", "SUB", "SUBS", "AND", "ANDS", "BIC", "BICS", "EON", "EOR", "ORN", "ORR" })) {
+                const int64_t packed = ctx.imm(immediates[count - 1]);
+                set_value(
+                    out, immediates[count - 1], packed & 0x3f, "shift_amount", shift_type_name((packed >> 6) & 7));
+            }
+        }
+        if (count >= 1 && (name.ends_with("Wrx") || name.ends_with("Xrx") || name.ends_with("Xrx64"))
+            && (name.starts_with("ADD") || name.starts_with("SUB"))) {
+            const int64_t packed = ctx.imm(immediates[count - 1]);
+            set_value(out, immediates[count - 1], packed & 7, "extend_amount", EXTENDS[(packed >> 3) & 7]);
+        }
+
+        // Condition codes: the last operand of the conditional selects, compares and branches, with the flags that a
+        // failed conditional compare sets in front of it.
+        const bool conditional_compare
+            = name.starts_with("CCMP") || name.starts_with("CCMN") || name.starts_with("FCCMP");
+        if ((name.starts_with("CSEL") || name.starts_with("CSINC") || name.starts_with("CSINV")
+                || name.starts_with("CSNEG") || name.starts_with("FCSEL") || conditional_compare)
+            && count >= 1) {
+            const int64_t condition = ctx.imm(immediates[count - 1]);
+            if (condition >= 0 && condition < 16) {
+                set_value(out, immediates[count - 1], condition, "condition", "", CONDITIONS[condition]);
+            }
+            if (conditional_compare && count >= 2) {
+                set_value(out, immediates[count - 2], ctx.imm(immediates[count - 2]), "nzcv");
+            }
+        } else if (name_in(name, { "Bcc", "BCcc" }) && count >= 1 && ctx.is_imm(0)) {
+            const int64_t condition = ctx.imm(0);
+            if (condition >= 0 && condition < 16) {
+                set_value(out, 0, condition, "condition", "", CONDITIONS[condition]);
+            }
+        }
+
+        // The bit-field moves: immr and imms. The printed alias tells whether they are a shift or a bit field.
+        if (name_in(name, { "SBFMWri", "SBFMXri", "UBFMWri", "UBFMXri", "BFMWri", "BFMXri" }) && count >= 2) {
+            const unsigned immr_operand = immediates[count - 2];
+            const unsigned imms_operand = immediates[count - 1];
+            const int64_t immr = ctx.imm(immr_operand);
+            const int64_t imms = ctx.imm(imms_operand);
+            const std::string mnemonic = printed_mnemonic(ctx);
+            if (mnemonic == "lsl") {
+                set_value(out, immr_operand, register_bits - immr, "shift_amount", "lsl");
+            } else if (mnemonic == "lsr" || mnemonic == "asr") {
+                set_value(out, immr_operand, immr, "shift_amount", mnemonic == "lsr" ? "lsr" : "asr");
+            } else {
+                const bool extract = imms >= immr;
+                const int64_t lsb = extract ? immr : static_cast<int64_t>(register_bits) - immr;
+                const int64_t width = extract ? imms - immr + 1 : imms + 1;
+                set_value(out, immr_operand, lsb, "bitfield_lsb");
+                out.operands[immr_operand].value_width = width;
+                set_value(out, imms_operand, width, "bitfield_width");
+            }
+        }
+
+        // MOVZ, MOVN and MOVK shift their 16-bit immediate left by 0, 16, 32 or 48.
+        if (name_in(name, { "MOVZWi", "MOVZXi", "MOVNWi", "MOVNXi", "MOVKWi", "MOVKXi" }) && count >= 2) {
+            set_value(out, immediates[count - 1], ctx.imm(immediates[count - 1]), "shift_amount", "lsl");
+        }
+
+        // `fmov` with an 8-bit immediate (Arm ARM, FMOV (scalar, immediate), VFPExpandImm).
+        if (name_in(name, { "FMOVHi", "FMOVSi", "FMOVDi" }) && count >= 1) {
+            const uint64_t imm8 = static_cast<uint64_t>(ctx.imm(immediates[count - 1])) & 0xff;
+            const uint64_t bits = name == "FMOVHi" ? vfp_expand_immediate(imm8, 5, 10)
+                : name == "FMOVSi"                 ? vfp_expand_immediate(imm8, 8, 23)
+                                                   : vfp_expand_immediate(imm8, 11, 52);
+            set_value(out, immediates[count - 1], static_cast<int64_t>(bits), "float_bits");
+        }
+
+        // The vector modified immediates (Arm ARM, AdvSIMDExpandImm): imm8 shifted by LSL or MSL, the byte of the 8-bit
+        // form, the bytes that the bits of imm8 select for the 64-bit form, or a floating-point number.
+        const bool shifted_vector = name_in(name,
+            { "MOVIv2i32", "MOVIv4i32", "MOVIv4i16", "MOVIv8i16", "MVNIv2i32", "MVNIv4i32", "MVNIv4i16", "MVNIv8i16",
+                "ORRv2i32", "ORRv4i32", "ORRv4i16", "ORRv8i16", "BICv2i32", "BICv4i32", "BICv4i16", "BICv8i16" });
+        const bool ones_vector = name_in(name, { "MOVIv2s_msl", "MOVIv4s_msl", "MVNIv2s_msl", "MVNIv4s_msl" });
+        if ((shifted_vector || ones_vector) && count >= 2) {
+            const unsigned imm_operand = immediates[count - 2];
+            const unsigned shift_operand = immediates[count - 1];
+            const int64_t shift_field = ctx.imm(shift_operand);
+            const int64_t amount = shift_field & 0x3f;
+            const int64_t imm8 = ctx.imm(imm_operand) & 0xff;
+            const int64_t value = ones_vector ? (imm8 << amount) | ((int64_t { 1 } << amount) - 1) : imm8 << amount;
+            set_value(out, imm_operand, value, "modified_immediate");
+            set_value(out, shift_operand, amount, "shift_amount", ones_vector ? "msl" : "lsl");
+        } else if (name_in(name, { "MOVIv8b_ns", "MOVIv16b_ns" }) && count >= 1) {
+            set_value(out, immediates[count - 1], ctx.imm(immediates[count - 1]) & 0xff, "modified_immediate");
+        } else if (name_in(name, { "MOVID", "MOVIv2d_ns" }) && count >= 1) {
+            const uint64_t imm8 = static_cast<uint64_t>(ctx.imm(immediates[count - 1])) & 0xff;
+            uint64_t bytes = 0;
+            for (unsigned bit = 0; bit < 8; ++bit) {
+                bytes |= ((imm8 >> bit) & 1) != 0 ? (uint64_t { 0xff } << (bit * 8)) : 0;
+            }
+            set_value(out, immediates[count - 1], static_cast<int64_t>(bytes), "modified_immediate");
+        } else if (name_in(name, { "FMOVv4f16_ns", "FMOVv8f16_ns", "FMOVv2f32_ns", "FMOVv4f32_ns", "FMOVv2f64_ns" })
+            && count >= 1) {
+            const uint64_t imm8 = static_cast<uint64_t>(ctx.imm(immediates[count - 1])) & 0xff;
+            const uint64_t bits = name.contains("f16") ? vfp_expand_immediate(imm8, 5, 10)
+                : name.contains("f32")                 ? vfp_expand_immediate(imm8, 8, 23)
+                                                       : vfp_expand_immediate(imm8, 11, 52);
+            set_value(out, immediates[count - 1], static_cast<int64_t>(bits), "float_bits");
+        }
+
+        // `mrs` and `msr` name a system register by op0, op1, CRn, CRm and op2 packed in 16 bits (bit 15 set, then
+        // op0 - 2, op1, CRn, CRm and op2 in 1, 3, 4, 4 and 3 bits). The printer gives the name where LLVM has one and
+        // the generic `s3_3_c4_c5_6` where it has none.
+        if (name_in(name, { "MRS", "MSR" })) {
+            const unsigned operand = name == "MRS" ? 1 : 0;
+            if (ctx.is_imm(operand)) {
+                std::string printed = printed_operand(ctx, operand);
+                const bool generic = printed.size() > 2 && std::tolower(static_cast<unsigned char>(printed[0])) == 's'
+                    && std::isdigit(static_cast<unsigned char>(printed[1])) != 0
+                    && printed.find('_') != std::string::npos;
+                set_value(out, operand, ctx.imm(operand), "system_register", "",
+                    generic ? "" : llvm::StringRef(printed).lower());
+            }
+        }
+    }
+
     bool decode_tag_and_authenticated(Context& ctx, StructuredInstruction& out)
     {
         const llvm::StringRef name = ctx.name;
@@ -872,6 +1094,8 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "pc_relative_target");
     }
 
+    decode_operand_values(ctx, out);
+
     // `sysl` reads a system operation into Xt, which LLVM lists as a use. `mrs` of NZCV reads the flags and `msr` to
     // NZCV writes them (Arm ARM, MRS and MSR (register)), where LLVM puts an NZCV definition on `mrs` and none on
     // `msr`. The `msr` forms that write a PSTATE field (`msr DAIFSet, #2`) touch no flag.
@@ -898,6 +1122,27 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
             }
             note_target_code(out, "nzcv_access");
         }
+    }
+
+    // `dc zva`, `dc gva` and `dc gzva` write the block that holds the address in Xt: zeros, allocation tags, or both
+    // (Arm ARM, DC ZVA, DC GVA, DC GZVA). The block size is in DCZID_EL0 and not a constant, so the width is 0. LLVM
+    // gives these the system instruction `SYSxt`, with the operands op1 = 3, CRn = 7, CRm = 4 and op2 of 1, 3 or 4.
+    if (name == "SYSxt" && count == 5 && ctx.is_imm(0) && ctx.is_imm(1) && ctx.is_imm(2) && ctx.is_imm(3)
+        && ctx.is_reg(4) && ctx.imm(0) == 3 && ctx.imm(1) == 7 && ctx.imm(2) == 4
+        && (ctx.imm(3) == 1 || ctx.imm(3) == 3 || ctx.imm(3) == 4)) {
+        MemoryAccess access;
+        access.direction = AccessDirection::Write;
+        access.width_source = "dczid_block";
+        access.allocation_tags_only = ctx.imm(3) == 3;
+        access.base = ctx.regs.get(ctx.reg_id(4));
+        access.first_operand = 4;
+        access.operand_count = 1;
+        access.decomposed = true;
+        set_operand_role(out, 4, "base", 0);
+        out.memory.push_back(std::move(access));
+        out.may_store = true;
+        note_target_code(out, "dc_block_write");
+        return;
     }
 
     // `prfm` names an address and accesses nothing; LLVM flags it neither as a load nor as a store.

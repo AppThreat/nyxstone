@@ -337,6 +337,7 @@ NB_MODULE(nyxstone_cpp, m)
         .def_ro("value", &StructuredOperand::value)
         .def_ro("value_meaning", &StructuredOperand::value_meaning)
         .def_ro("value_width", &StructuredOperand::value_width)
+        .def_ro("value_name", &StructuredOperand::value_name)
         .def_ro("shift", &StructuredOperand::shift);
 
     nb::class_<RegisterAccess>(m, "RegisterAccess")
