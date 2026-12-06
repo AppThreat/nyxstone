@@ -133,7 +133,8 @@ Each result carries:
   register that holds it (`eax` and `al` give `RAX`, `w0` gives `X0`) and its width;
 - the memory accesses, each split into base, index, scale, displacement, segment, direction, writeback and width in
   bytes, with `width_source` saying where the width came from (`opcode`, `printer`, `operand`, `list`, `element` for
-  a NEON lane access or `first_word` for an ARM coprocessor transfer);
+  a NEON lane access, `first_word` for an ARM coprocessor transfer or `size_register` for an AArch64 memory copy or
+  set, whose byte count is in a register);
 - for a memory access with writeback, `writeback_offset` (the decoded amount the base changes by, `None` when a
   register supplies it, in which case that register's operand has the role `writeback_offset`) on ARM, Thumb and
   AArch64, for pre-indexed, post-indexed and block forms alike;

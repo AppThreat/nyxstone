@@ -1720,6 +1720,48 @@ def test_sme_tile_slices_and_array_vectors_are_decomposed():
     for hex_bytes in ("00009fe0", "0500c1e1", "252000e1", "00801fe1"):
         assert sve(hex_bytes).memory_incomplete is False
 
+AARCH64_ATOMIC_FEATURES = AARCH64_SVE_FEATURES + ",+ls64,+mops,+the,+d128"
+
+
+def atomic(hex_bytes):
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_ATOMIC_FEATURES, 0x1000, hex_bytes)
+    return insn
+
+
+def test_aarch64_remaining_atomic_and_pair_forms_are_decomposed():
+    # CAST and CASPT (FEAT_LSUI) compare and swap 64 or 128 bits (Arm ARM, CAST, CASPT); RCWCAS, RCWCLR, RCWSET and
+    # RCWSWP (FEAT_THE, with S for the software form and P for 128 bits) read and write 64 bits, or 128 with P (Arm ARM,
+    # RCWCAS, RCWSWPP); LDAP and STLP (FEAT_LRCPC3) transfer a pair of 64-bit registers; LDAP1 and STL1 one 64-bit lane;
+    # LDTXR, STTXR and STLTXR (FEAT_LSUI) exclusive 32 or 64 bits; ST64BV stores 64 bytes (Arm ARM, ST64BV). Bytes:
+    # casat x23, x26, [x8]; caspat x10, x11, x30, xzr, [x17]; rcwcas x3, x16, [x26]; rcwcaspal ...; rcwscas ...;
+    # rcwsclral x1, x10, [x17]; ldap x22, x6, [x9]; stlp x0, x13, [x26]; stl1 {v6.d}[1], [x30]; stltxr w16, w11, [x0];
+    # sttxr w27, w27, [x3]; st64bv x30, x12, [x14].
+    cases = (
+        ("1a7dd7c9", "ReadWrite", 8, "x8"), ("3e7eca49", "ReadWrite", 16, "x17"), ("500b2319", "ReadWrite", 8, "x26"),
+        ("ac0fe819", "ReadWrite", 16, "x29"), ("690b2659", "ReadWrite", 8, "x27"), ("2a92e178", "ReadWrite", 8, "x17"),
+        ("365946d9", "Read", 16, "x9"), ("405b0dd9", "Write", 16, "x26"), ("c687014d", "Write", 8, "x30"),
+        ("0bfc1089", "Write", 4, "x0"), ("7b7c1b89", "Write", 4, "x3"), ("ccb13ef8", "Write", 64, "x14"),
+    )
+    for hex_bytes, direction, width, base in cases:
+        insn = atomic(hex_bytes)
+        mem = access(insn)
+        assert (mem.direction.name, mem.width_bytes, mem.base.asm_name) == (direction, width, base), insn.assembly
+        assert mem.decomposed and insn.memory_incomplete is False
+
+
+def test_aarch64_memory_copy_and_set_name_both_pointers():
+    # CPYP, CPYM and CPYE write the destination and read the source, both pointers in registers that the instruction
+    # advances, and the byte count is a register (Arm ARM, CPYP, CPYM, CPYE); SETP, SETM, SETE and SETGP write the
+    # destination (Arm ARM, SETP, SETGP). Bytes: cpye [x8]!, [x28]!, x4!; setpt [x9]!, x21!, x8; setgp [x0]!, x1!, x2.
+    copy = atomic("88049c1d")
+    assert [(m.direction.name, m.base.asm_name) for m in copy.memory] == [("Write", "x8"), ("Read", "x28")]
+    assert all(m.width_source == "size_register" and m.width_bytes == 0 for m in copy.memory)
+    assert [op.role for op in copy.operands if op.role == "size"] == ["size"]
+    for hex_bytes, base in (("a916c819", "x9"), ("2004c21d", "x0")):
+        (mem,) = atomic(hex_bytes).memory
+        assert (mem.direction.name, mem.base.asm_name, mem.width_source) == ("Write", base, "size_register")
+        assert atomic(hex_bytes).memory_incomplete is False
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

@@ -156,6 +156,50 @@ namespace {
             { "SWP", AccessDirection::ReadWrite }, { "CASP", AccessDirection::ReadWrite },
             { "CAS", AccessDirection::ReadWrite } };
         Form form;
+        // Forms whose names do not follow the stems below: the RCPC3 pair `ldap` and `stlp` (Arm ARM, LDAP, STLP) and
+        // the lane forms `ldap1` and `stl1`, which move one 64-bit element; the unprivileged exclusives of FEAT_LSUI
+        // (`ldtxr`, `ldatxr`, `sttxr`, `stltxr`), 32 or 64 bits; and the 64-byte atomic store `st64bv`.
+        const auto fixed_form = [&](AccessDirection direction, uint32_t width) {
+            form.direction = direction;
+            form.element = width;
+            form.width = width;
+            form.no_offset = true;
+            form.known = true;
+            return form;
+        };
+        if (name == "LDAPi" || name == "STLPi") {
+            return fixed_form(name == "LDAPi" ? AccessDirection::Read : AccessDirection::Write, 16);
+        }
+        if (name == "LDAP1" || name == "STL1") {
+            return fixed_form(name == "LDAP1" ? AccessDirection::Read : AccessDirection::Write, 8);
+        }
+        if (name == "ST64BV" || name == "ST64BV0") {
+            return fixed_form(AccessDirection::Write, 64);
+        }
+        if (name.starts_with("LDTXR") || name.starts_with("LDATXR") || name.starts_with("STTXR")
+            || name.starts_with("STLTXR")) {
+            const llvm::StringRef tail = name.starts_with("ST") ? name.drop_back(name.ends_with("r") ? 1 : 0) : name;
+            if (tail.ends_with("W") || tail.ends_with("X")) {
+                return fixed_form(name.starts_with("ST") ? AccessDirection::Write : AccessDirection::Read,
+                    tail.ends_with("W") ? 4 : 8);
+            }
+        }
+        // FEAT_THE read-check-write atomics: `rcwcas`, `rcwclr`, `rcwset` and `rcwswp`, with an S for the software
+        // form, a P for the 128-bit form and the A and L orderings (Arm ARM, RCWCAS, RCWSWP).
+        if (name.starts_with("RCW")) {
+            llvm::StringRef tail = name.drop_front(3);
+            if (tail.starts_with("SCAS")) {
+                tail = tail.drop_front(1); // `RCWSCAS`: the S of the software form comes first for CAS only
+            }
+            if (name_in(tail.take_front(3), { "CAS", "CLR", "SET", "SWP" })) {
+                tail = tail.drop_front(3);
+                tail.consume_front("S");
+                const bool pair = tail.consume_front("P");
+                if (tail.find_first_not_of("AL") == llvm::StringRef::npos) {
+                    return fixed_form(AccessDirection::ReadWrite, pair ? 16 : 8);
+                }
+            }
+        }
         for (const Stem& stem : STEMS) {
             if (!name.starts_with(stem.text)) {
                 continue;
@@ -205,7 +249,7 @@ namespace {
                 return Form {};
             }
             for (size_t index = atomic_pair ? 1 : 0; index + (atomic_pair ? 0 : 1) < rest.size(); ++index) {
-                if (rest[index] != 'A' && rest[index] != 'L') {
+                if (rest[index] != 'A' && rest[index] != 'L' && rest[index] != 'T') {
                     return Form {};
                 }
             }
@@ -540,6 +584,46 @@ namespace {
         default:
             return 0;
         }
+    }
+
+    // The memory copy and set instructions of FEAT_MOPS (Arm ARM, CPYP, CPYM, CPYE, SETP, SETM, SETE and their `f`, `g`
+    // and `n`, `rt`, `wt` and `t` forms): the destination and source pointers and the byte count are registers, which
+    // the instruction advances. The size is in a register, so `width_bytes` is 0 and `width_source` is `size_register`.
+    bool decode_memory_copy_set(Context& ctx, StructuredInstruction& out)
+    {
+        const llvm::StringRef name = ctx.name;
+        const bool copy = name.starts_with("CPY");
+        const bool set = name.starts_with("SET") || name.starts_with("MOPSSETG");
+        const unsigned count = ctx.inst.getNumOperands();
+        if ((!copy && !set) || count < 5) {
+            return false;
+        }
+        const unsigned dest = count - 3;
+        const unsigned middle = count - 2;
+        const unsigned last = count - 1;
+        if (!ctx.is_reg(dest) || !ctx.is_reg(middle) || !ctx.is_reg(last)) {
+            return false;
+        }
+        const auto pointer = [&](unsigned operand, AccessDirection direction) {
+            MemoryAccess access;
+            access.direction = direction;
+            access.base = ctx.regs.get(ctx.reg_id(operand));
+            access.width_source = "size_register";
+            access.writeback = Writeback::PostIndex;
+            access.decomposed = true;
+            access.first_operand = static_cast<int32_t>(operand);
+            access.operand_count = 1;
+            set_operand_role(out, operand, "base", static_cast<int32_t>(out.memory.size()));
+            return access;
+        };
+        out.memory.push_back(pointer(dest, AccessDirection::Write));
+        if (copy) {
+            out.memory.push_back(pointer(middle, AccessDirection::Read));
+            set_operand_role(out, last, "size", 0);
+        } else {
+            set_operand_role(out, middle, "size", 0);
+        }
+        return true;
     }
 
     // SVE gathers, scatters, non-temporal accesses with a vector base, and prefetches (Arm ARM, LD1B (scalar plus
@@ -929,7 +1013,8 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         return;
     }
 
-    if (decode_sve_contiguous(ctx, out) || decode_sve_element_addressed(ctx, out) || decode_sme_array(ctx, out)) {
+    if (decode_sve_contiguous(ctx, out) || decode_sve_element_addressed(ctx, out) || decode_sme_array(ctx, out)
+        || decode_memory_copy_set(ctx, out)) {
         return;
     }
 

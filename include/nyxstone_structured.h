@@ -131,7 +131,11 @@ struct MemoryAccess {
     /// accesses whose size depends on a run-time vector length.
     uint32_t width_bytes = 0;
     /// Where `width_bytes` came from: `opcode` (LLVM's opcode name), `printer` (the instruction printer's size
-    /// keyword), `operand` (the register or operand type), `list` (a register list) or empty when unknown.
+    /// keyword), `operand` (the register or operand type), `list` (a register list), `element` (the element size of a
+    /// NEON lane or replicating access times the number of registers of the structure), `first_word` (an ARM
+    /// coprocessor transfer, whose extent the coprocessor decides: the width is that of its first word),
+    /// `size_register` (the byte count of an AArch64 memory copy or set is in a register, the operand with the role
+    /// `size`, and `width_bytes` is 0) or empty when unknown.
     std::string width_source;
     /// The constant that writeback adds to the base register, in bytes and signed, when `writeback` is not `None` and
     /// the amount is known. For `PreIndex` it is the displacement. For `PostIndex` it is the decoded post-index
