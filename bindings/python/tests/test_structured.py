@@ -1619,6 +1619,107 @@ def test_aarch64_unprivileged_pairs_scale_their_offset():
     (sttnp,) = decode("aarch64-linux-gnu", AARCH64_PAIR_FEATURES, 0x1000, "400400ec")
     assert (access(sttnp).direction.name, access(sttnp).width_bytes) == ("Write", 32)
 
+AARCH64_SVE_FEATURES = AARCH64_PAIR_FEATURES + ",+sve2p1,+sme2,+sme-f64f64,+sme-i16i64"
+
+
+def sve(hex_bytes):
+    (insn,) = decode("aarch64-linux-gnu", AARCH64_SVE_FEATURES, 0x1000, hex_bytes)
+    return insn
+
+
+def test_sve_gathers_and_scatters_address_each_element():
+    # A gather or scatter makes one access per active element: the address of element i is the scalar base plus the
+    # vector index element, extended and optionally scaled by the memory element size, or the vector base element plus
+    # an immediate counted in memory elements (Arm ARM, LD1B (scalar plus vector), LD1W (vector plus immediate), ST1D
+    # (vector plus immediate)). The vector holds 32- or 64-bit elements. Bytes: ld1b {z0.d}, p0/z, [x1, z2.d];
+    # ld1sb {z0.s}, p0/z, [x1, z2.s, uxtw]; ld1h {z0.d}, p0/z, [x1, z2.d, lsl #1]; ld1w {z0.s}, p0/z,
+    # [x1, z2.s, sxtw #2]; ld1d {z0.d}, p0/z, [x1, z2.d, uxtw #3]; ld1w {z0.s}, p0/z, [z1.s, #8]; ld1sh {z0.d}, p0/z,
+    # [z1.d, #62]; st1d {z0.d}, p0, [z1.d, #16].
+    plain = access(sve("20c042c4"))
+    assert plain.element_addressed and plain.index_is_vector and not plain.base_is_vector
+    assert (plain.base.asm_name, plain.index.asm_name) == ("x1", "z2")
+    assert (plain.width_bytes, plain.element_container_bytes, plain.index_extend, plain.index_shift) == (1, 8, "", 0)
+    unsigned = access(sve("20000284"))
+    assert (unsigned.index_extend, unsigned.element_container_bytes, unsigned.width_bytes) == ("uxtw", 4, 1)
+    shifted = access(sve("20c0e2c4"))
+    assert (shifted.index_extend, shifted.index_shift, shifted.scale, shifted.width_bytes) == ("lsl", 1, 2, 2)
+    signed = access(sve("20406285"))
+    assert (signed.index_extend, signed.index_shift, signed.scale, signed.element_container_bytes) == ("sxtw", 2, 4, 4)
+    doubles = access(sve("2040a2c5"))
+    assert (doubles.index_extend, doubles.index_shift, doubles.width_bytes) == ("uxtw", 3, 8)
+    word = access(sve("20c02285"))
+    assert word.base_is_vector and not word.index_is_vector and word.base.asm_name == "z1"
+    assert (word.displacement, word.width_bytes, word.element_container_bytes) == (8, 4, 4)
+    half = access(sve("2080bfc4"))
+    assert (half.displacement, half.width_bytes, half.direction.name) == (62, 2, "Read")
+    scatter = access(sve("20a0c2e5"))
+    assert (scatter.direction.name, scatter.displacement, scatter.width_bytes) == ("Write", 16, 8)
+    assert scatter.element_addressed and scatter.base_is_vector
+    assert sve("20c042c4").memory_incomplete is False
+
+
+def test_sve_vector_base_with_scalar_offset_forms():
+    # LDNT1, STNT1, LD1Q and ST1Q take a vector base and a scalar offset register in bytes: [Zn.d, Xm] (Arm ARM, LDNT1B
+    # (vector plus scalar), LD1Q, ST1Q). LD1Q and ST1Q move one 128-bit element for each 128 bits of the vector. Bytes:
+    # ldnt1w {z0.s}, p0/z, [z1.s, x2]; ldnt1b {z0.d}, p0/z, [z1.d, x2]; stnt1d {z0.d}, p0, [z1.d, x2];
+    # ld1q {z0.q}, p0/z, [z1.d, x2]; st1q {z0.q}, p0, [z1.d, x2].
+    for hex_bytes, direction, width, container in (("20a00285", "Read", 4, 4), ("20c002c4", "Read", 1, 8),
+                                                  ("202082e5", "Write", 8, 8), ("20a002c4", "Read", 16, 16),
+                                                  ("202022e4", "Write", 16, 16)):
+        mem = access(sve(hex_bytes))
+        assert (mem.direction.name, mem.width_bytes, mem.element_container_bytes) == (direction, width, container)
+        assert mem.base_is_vector and not mem.index_is_vector and mem.index.asm_name == "x2"
+        assert mem.base.asm_name == "z1" and mem.element_addressed
+
+
+def test_sve_prefetches_name_an_address_and_access_nothing():
+    # A prefetch has no direction and no width. [Xn, Zm.d, lsl #3] and [Zn.s, #imm] address per element, [Xn, #imm, mul
+    # vl] counts vector lengths and [Xn, Xm, lsl #k] scales the index by the element size (Arm ARM, PRFB, PRFD, PRFW).
+    # Bytes: prfb [x1, z2.d]; prfd [x1, z2.d, lsl #3]; prfw [z1.s, #4]; prfd [z1.d, #248]; prfb [x1, #1, mul vl];
+    # prfw [x1, #-2, mul vl]; prfb [x1, x2]; prfd [sp, x2, lsl #3].
+    scaled = access(sve("20e062c4"))
+    assert scaled.direction.name == "None_" and scaled.width_bytes == 0 and scaled.element_addressed
+    assert (scaled.index_extend, scaled.index_shift, scaled.element_container_bytes) == ("lsl", 3, 8)
+    assert access(sve("208062c4")).index_shift == 0
+    vector = access(sve("20e00185"))
+    assert vector.base_is_vector and vector.displacement == 4 and vector.element_container_bytes == 4
+    assert access(sve("2be49fc5")).displacement == 248
+    by_vl = access(sve("2000c185"))
+    assert (by_vl.displacement, by_vl.displacement_in_vl_units, by_vl.vl_scaled) == (1, True, True)
+    assert access(sve("2040fe85")).displacement == -2
+    plain = access(sve("20c00284"))
+    assert (plain.index.asm_name, plain.index_shift, plain.element_addressed) == ("x2", 0, False)
+    scaled_register = access(sve("e0c38285"))
+    assert (scaled_register.base.asm_name, scaled_register.index_shift, scaled_register.scale) == ("sp", 3, 8)
+    assert sve("20e062c4").memory_incomplete is False
+
+
+def test_sme_tile_slices_and_array_vectors_are_decomposed():
+    # A ZA tile slice loads or stores at most one streaming vector length of contiguous memory from [Xn, Xm, lsl #k],
+    # k being the log2 of the element size, with the index register XZR when it is absent (Arm ARM, LD1W (SME), ST1Q).
+    # LDR and STR (array vector) move one ZA array vector from [Xn, #imm, mul vl]; LDR (ZT0) moves 64 bytes. Bytes:
+    # ld1w {za0h.s[w12, 0]}, p0/z, [x0]; ld1b {za0v.b[w12, 5]}, p1/z, [x0, x1]; ld1h {za1h.h[w13, 3]}, p0/z,
+    # [x0, x1, lsl #1]; ld1q {za5h.q[w12, 0]}, p0/z, [x0, x1, lsl #4]; st1q {za2v.q[w15, 0]}, p7, [x9, x1, lsl #4];
+    # ldr za[w13, 5], [x1, #5, mul vl]; str za[w12, 0], [x0]; ldr zt0, [x0].
+    no_index = access(sve("00009fe0"))
+    assert (no_index.base.asm_name, no_index.index.asm_name, no_index.vl_scaled) == ("x0", "", True)
+    assert (no_index.vl_unit_divisor, no_index.vl_unit_count, no_index.width_bytes) == (1, 1, 0)
+    byte = access(sve("058401e0"))
+    assert (byte.index.asm_name, byte.index_shift, byte.direction.name) == ("x1", 0, "Read")
+    half = access(sve("0b2041e0"))
+    assert (half.index_extend, half.index_shift, half.scale) == ("lsl", 1, 2)
+    quad = access(sve("0500c1e1"))
+    assert (quad.index_shift, quad.scale) == (4, 16)
+    store = access(sve("22fde1e1"))
+    assert (store.direction.name, store.base.asm_name, store.index_shift) == ("Write", "x9", 4)
+    array = access(sve("252000e1"))
+    assert (array.base.asm_name, array.displacement, array.displacement_in_vl_units, array.vl_scaled) == ("x1", 5, True, True)
+    assert access(sve("000020e1")).direction.name == "Write" and access(sve("000020e1")).displacement == 0
+    table = access(sve("00801fe1"))
+    assert (table.width_bytes, table.direction.name, table.base.asm_name) == (64, "Read", "x0")
+    for hex_bytes in ("00009fe0", "0500c1e1", "252000e1", "00801fe1"):
+        assert sve(hex_bytes).memory_incomplete is False
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

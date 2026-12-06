@@ -141,6 +141,10 @@ Each result carries:
   and SME accesses, whose extent depends on the vector length, `vl_scaled` with `vl_unit_divisor` and `vl_unit_count`
   (the access is at most `count` units of `VL / divisor` bytes, `width_bytes` is 0) and `displacement_in_vl_units`
   (the displacement counts units of `VL / divisor` bytes, as in `[x0, #3, mul vl]`, and is not a byte count);
+- for SVE gathers, scatters and prefetches, `element_addressed`: every active element makes its own access, at the
+  base plus the index plus the displacement, where `base_is_vector` and `index_is_vector` say which of them is a vector
+  register whose element i is used, `element_container_bytes` is the element size of that vector (4, 8 or 16) and
+  `width_bytes` the size of one element's access (0 for a prefetch);
 - for an immediate operand whose LLVM encoding packs fields, `value` and `value_meaning`: `rotated_immediate` (an ARM
   modified immediate, decoded to the 32-bit number), `shift_amount` with `shift` (the decoded shift of an ARM register
   operand, where `lsr #32` and `asr #32` are 32 and `rrx` is 1), and for `ldc`, `stc`, `ldc2` and `stc2`

@@ -397,7 +397,8 @@ namespace {
     // The SVE and SME contiguous loads and stores, and the SVE fills and spills (`ldr z0, [x0, #1, mul vl]`). The
     // extent of such an access depends on the run-time vector length, so `width_bytes` stays 0 and the access says in
     // which units its extent and its immediate displacement are. The replicating loads (`ld1rw`, `ld1rqb`) have a
-    // fixed size and an immediate in bytes. Gathers, scatters, prefetches and the SME tile accesses stay undecomposed.
+    // fixed size and an immediate in bytes. Gathers, scatters and prefetches are element-addressed, and the SME tile
+    // and array accesses are one vector long.
     bool decode_sve_contiguous(Context& ctx, StructuredInstruction& out)
     {
         const llvm::StringRef name = ctx.name;
@@ -521,6 +522,243 @@ namespace {
         out.memory.push_back(std::move(access));
         return true;
     }
+
+    // The memory size that a letter of an SVE or SME opcode name stands for.
+    uint32_t sve_memory_size(char letter)
+    {
+        switch (letter) {
+        case 'B':
+            return 1;
+        case 'H':
+            return 2;
+        case 'W':
+            return 4;
+        case 'D':
+            return 8;
+        case 'Q':
+            return 16;
+        default:
+            return 0;
+        }
+    }
+
+    // SVE gathers, scatters, non-temporal accesses with a vector base, and prefetches (Arm ARM, LD1B (scalar plus
+    // vector), LD1W (vector plus immediate), LDNT1B (vector plus scalar), ST1B, PRFB, ...). Each active element makes
+    // its own access, so the access is `element_addressed`.
+    bool decode_sve_element_addressed(Context& ctx, StructuredInstruction& out)
+    {
+        const llvm::StringRef name = ctx.name;
+        const unsigned count = ctx.inst.getNumOperands();
+        if (count < 4) {
+            return false;
+        }
+        struct Stem {
+            const char* text;
+            AccessDirection direction;
+        };
+        static const Stem STEMS[] = { { "GLDFF1", AccessDirection::Read }, { "GLD1", AccessDirection::Read },
+            { "LDNT1", AccessDirection::Read }, { "SST1", AccessDirection::Write }, { "STNT1", AccessDirection::Write },
+            { "PRF", AccessDirection::None } };
+        const Stem* stem = std::find_if(std::begin(STEMS), std::end(STEMS),
+            [&](const Stem& candidate) { return name.starts_with(candidate.text); });
+        if (stem == std::end(STEMS)) {
+            return false;
+        }
+        llvm::StringRef rest = name.drop_front(llvm::StringRef(stem->text).size());
+        const bool prefetch = stem->direction == AccessDirection::None;
+        if (!prefetch) {
+            rest.consume_front("S"); // the sign-extending loads
+        }
+        const uint32_t memory = rest.empty() ? 0 : sve_memory_size(rest.front());
+        if (memory == 0) {
+            return false;
+        }
+        rest = rest.drop_front(1);
+        uint32_t container = 0;
+        bool immediate = false;
+        bool scaled = prefetch;
+        bool vector_base = false;
+        bool scalar_offset = false;
+        bool vector_index = false;
+        const char* extend = "";
+        llvm::SmallVector<llvm::StringRef, 6> tokens;
+        rest.split(tokens, '_', -1, false);
+        for (const llvm::StringRef token : tokens) {
+            if (token == "S") {
+                container = 4;
+            } else if (token == "D") {
+                container = 8;
+            } else if (token == "IMM" || token == "PZI") {
+                immediate = true;
+                vector_base = true;
+            } else if (token == "ZZR") {
+                scalar_offset = true;
+                vector_base = true;
+            } else if (token == "SCALED") {
+                scaled = true;
+                vector_index = true;
+            } else if (token == "SXTW") {
+                extend = "sxtw";
+                vector_index = true;
+            } else if (token == "UXTW") {
+                extend = "uxtw";
+                vector_index = true;
+            } else if (token == "PRI" || token == "PRR") {
+                // the contiguous prefetches, below
+            } else {
+                return false;
+            }
+        }
+        const bool prefetch_scalar_immediate = prefetch && name.ends_with("_PRI");
+        const bool prefetch_scalar_register = prefetch && name.ends_with("_PRR");
+        // No suffix: the vector base of `GLD1Q` holds 128-bit elements, and `GLD1D` and `GLD1W_IMM` have 64- and
+        // 32-bit ones.
+        if (container == 0) {
+            container = memory == 16 ? 16 : memory == 8 ? 8 : 4;
+        }
+        // `ld1q {z0.q}, p0/z, [z1.d, x2]` has a vector base and a scalar offset, like the non-temporal forms.
+        if (memory == 16 && !prefetch) {
+            vector_base = true;
+            scalar_offset = true;
+        }
+        // `ld1b {z0.d}, p0/z, [x1, z2.d]` has no extend, nor does an unscaled 64-bit offset.
+        if (!immediate && !scalar_offset && !prefetch_scalar_immediate && !prefetch_scalar_register) {
+            vector_index = true;
+        }
+        // The operands end with the address: governing predicate, then the base and the index or immediate.
+        const unsigned last = count - 1;
+        const unsigned base = count - 2;
+        if (!ctx.is_reg(base)) {
+            return false;
+        }
+
+        MemoryAccess access;
+        access.direction = stem->direction;
+        access.decomposed = true;
+        access.first_operand = static_cast<int32_t>(base);
+        access.operand_count = 2;
+        access.base = ctx.regs.get(ctx.reg_id(base));
+        set_operand_role(out, base, "base", 0);
+        if (prefetch_scalar_immediate) {
+            // `prfb pldl1keep, p0, [x1, #1, mul vl]`: the offset counts vector lengths.
+            access.vl_scaled = true;
+            access.displacement = ctx.imm(last);
+            access.displacement_in_vl_units = true;
+            set_operand_role(out, last, "displacement", 0);
+        } else if (prefetch_scalar_register) {
+            // `prfh pldl1keep, p0, [x1, x2, lsl #1]`: the index register is scaled by the element size.
+            if (!ctx.is_reg(last)) {
+                return false;
+            }
+            if (!is_zero_register(ctx, ctx.reg_id(last))) {
+                access.index = ctx.regs.get(ctx.reg_id(last));
+                access.index_extend = memory > 1 ? "lsl" : "";
+                access.index_shift = memory > 1 ? log2_exact(memory) : 0;
+                access.scale = memory;
+                set_operand_role(out, last, "index", 0);
+            }
+        } else {
+            access.element_addressed = true;
+            access.element_container_bytes = container;
+            access.base_is_vector = vector_base;
+            if (!prefetch) {
+                access.width_bytes = memory;
+                access.width_source = "opcode";
+            }
+            if (immediate) {
+                // The 5-bit immediate counts elements of the memory size.
+                if (!ctx.is_imm(last)) {
+                    return false;
+                }
+                access.displacement = ctx.imm(last) * memory;
+                set_operand_role(out, last, "displacement", 0);
+            } else {
+                if (!ctx.is_reg(last)) {
+                    return false;
+                }
+                access.index = ctx.regs.get(ctx.reg_id(last));
+                access.index_is_vector = vector_index;
+                access.operand_count = 2;
+                set_operand_role(out, last, "index", 0);
+                if (vector_index) {
+                    access.index_extend = extend;
+                    if (scaled && memory > 1) {
+                        access.index_shift = log2_exact(memory);
+                        access.scale = memory;
+                        if (access.index_extend.empty()) {
+                            access.index_extend = "lsl";
+                        }
+                    }
+                }
+            }
+        }
+        out.memory.push_back(std::move(access));
+        return true;
+    }
+
+    // The SME accesses to ZA: a slice of a tile, `ld1w {za0h.s[w12, 0]}, p0/z, [x0, x1, lsl #2]`, and a whole array
+    // vector, `ldr za[w12, 0], [x0, #0, mul vl]` (Arm ARM, LD1W (SME), LDR (array vector)). Both touch at most one
+    // streaming vector length of memory.
+    bool decode_sme_array(Context& ctx, StructuredInstruction& out)
+    {
+        const llvm::StringRef name = ctx.name;
+        const unsigned count = ctx.inst.getNumOperands();
+        // `ldr zt0, [x0]` and `str zt0, [x0]` move the 512-bit lookup table register (Arm ARM, LDR (ZT0)).
+        if ((name == "LDR_TX" || name == "STR_TX") && count == 2 && ctx.is_reg(1)) {
+            MemoryAccess table;
+            table.direction = name.starts_with("LD") ? AccessDirection::Read : AccessDirection::Write;
+            table.base = ctx.regs.get(ctx.reg_id(1));
+            table.width_bytes = 64;
+            table.width_source = "opcode";
+            table.decomposed = true;
+            table.first_operand = 1;
+            table.operand_count = 1;
+            set_operand_role(out, 1, "base", 0);
+            out.memory.push_back(std::move(table));
+            return true;
+        }
+        const bool slice = name.contains("_MXIPXX_");
+        const bool array = name == "LDR_ZA" || name == "STR_ZA";
+        if ((!slice && !array) || count < 5) {
+            return false;
+        }
+        MemoryAccess access;
+        access.direction = name.starts_with("LD") ? AccessDirection::Read : AccessDirection::Write;
+        access.vl_scaled = true;
+        access.decomposed = true;
+        if (slice) {
+            // The tile type letter: `S` is the 32-bit element, as in `za0h.s`.
+            const uint32_t memory = name.back() == 'S' ? 4 : sve_memory_size(name.back());
+            const unsigned base = count - 2;
+            if (memory == 0 || !ctx.is_reg(base) || !ctx.is_reg(count - 1)) {
+                return false;
+            }
+            access.base = ctx.regs.get(ctx.reg_id(base));
+            set_operand_role(out, base, "base", 0);
+            access.first_operand = static_cast<int32_t>(base);
+            access.operand_count = 2;
+            if (!is_zero_register(ctx, ctx.reg_id(count - 1))) {
+                access.index = ctx.regs.get(ctx.reg_id(count - 1));
+                access.index_extend = memory > 1 ? "lsl" : "";
+                access.index_shift = memory > 1 ? log2_exact(memory) : 0;
+                access.scale = memory;
+                set_operand_role(out, count - 1, "index", 0);
+            }
+        } else {
+            if (!ctx.is_reg(count - 2) || !ctx.is_imm(count - 1)) {
+                return false;
+            }
+            access.base = ctx.regs.get(ctx.reg_id(count - 2));
+            access.displacement = ctx.imm(count - 1);
+            access.displacement_in_vl_units = true;
+            set_operand_role(out, count - 2, "base", 0);
+            set_operand_role(out, count - 1, "displacement", 0);
+            access.first_operand = static_cast<int32_t>(count - 2);
+            access.operand_count = 2;
+        }
+        out.memory.push_back(std::move(access));
+        return true;
+    }
 } // namespace
 
 void decode_aarch64(Context& ctx, StructuredInstruction& out)
@@ -579,7 +817,7 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
     }
 
     // `prfm` names an address and accesses nothing; LLVM flags it neither as a load nor as a store.
-    const bool prefetch = name.starts_with("PRFM") || name.starts_with("PRFUM");
+    const bool prefetch = name.starts_with("PRF");
     if (!out.may_load && !out.may_store && !prefetch) {
         return;
     }
@@ -691,7 +929,7 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         return;
     }
 
-    if (decode_sve_contiguous(ctx, out)) {
+    if (decode_sve_contiguous(ctx, out) || decode_sve_element_addressed(ctx, out) || decode_sme_array(ctx, out)) {
         return;
     }
 

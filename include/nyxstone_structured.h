@@ -157,6 +157,19 @@ struct MemoryAccess {
     /// two-vector `ld1b` gives -8): the byte displacement is `displacement * VL / vl_unit_divisor`. It is not in
     /// bytes, and this library does not fake a byte value for it. Only an SVE or SME immediate offset sets it.
     bool displacement_in_vl_units = false;
+    /// Each active element of a vector makes its own access (SVE gathers, scatters and prefetches: `ld1w {z0.s}, p0/z,
+    /// [x1, z2.s, uxtw #2]`, `st1d {z0.d}, p0, [z1.d, #16]`, `ldnt1b {z0.d}, p0/z, [z1.d, x2]`). The address of
+    /// element i is the base plus the index plus the displacement, where `base_is_vector` says that the base is element
+    /// i of the vector register in `base`, and `index_is_vector` that the index is element i of the vector register in
+    /// `index` (extended by `index_extend`, `uxtw` or `sxtw` for 32-bit elements, and shifted by `index_shift`). The
+    /// elements are `element_container_bytes` wide (4, 8 or 16), so at most VL / `element_container_bytes` elements
+    /// are accessed, those whose governing predicate lane is active. `width_bytes` is the size of one element's access
+    /// (0 for a prefetch), and not the total, which is at most the number of elements times it. `vl_scaled` is not
+    /// set for these accesses.
+    bool element_addressed = false;
+    bool base_is_vector = false;
+    bool index_is_vector = false;
+    uint32_t element_container_bytes = 0;
     /// The base is the program counter (`[rip + 8]`, `ldr x0, #16`, `ldr r0, [pc, #8]`).
     bool pc_relative = false;
     /// The access has an absolute address that does not depend on a register, or the PC-relative address was resolved.
