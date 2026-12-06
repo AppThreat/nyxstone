@@ -1,0 +1,33 @@
+bindings/python/README.md
+  s_d0f1d1015fe797::t_203b8a15f7c40e 153-157
+bindings/python/nyxstone-cpp/pynyxstone.cpp
+  s_d0f1d1015fe797::t_6610655733d814 339
+include/nyxstone_structured.h
+  s_d0f1d1015fe797::t_05c5903ac9d84a 104-105
+  s_d0f1d1015fe797::t_7756a5e871e35f 98
+  s_d0f1d1015fe797::t_6610655733d814 89-97,99-100
+bindings/python/nyxstone/__init__.py
+  s_d0f1d1015fe797::t_6610655733d814 87
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_7756a5e871e35f 1529-1533,1593-1650
+  s_d0f1d1015fe797::t_10e935d35dce22 1651-1652
+src/StructuredARM.cpp
+  s_d0f1d1015fe797::t_05c5903ac9d84a 331-332,424-438,604
+  s_d0f1d1015fe797::t_1861adb6abfb03 397-423,439-603,605-611
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b3a7cdc99719e275b1cca975af04c284ddfa654c",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
