@@ -131,6 +131,43 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
             }
         }
     }
+    // `jalr` with rs1 = x0 jumps to (0 + imm) & ~1, a fixed address: it is a direct jump, or a direct call when it
+    // links a register (RISC-V Unprivileged ISA, JALR: the target is (rs1 + offset) with the lowest bit cleared).
+    if (name == "JALR" && ctx.is_reg(1) && ctx.reg_id(1) == zero && ctx.is_imm(2)) {
+        uint64_t target = static_cast<uint64_t>(ctx.imm(2)) & ~uint64_t { 1 };
+        if (!ctx.triple.isArch64Bit()) {
+            target &= 0xffffffffu;
+        }
+        out.has_branch_target = true;
+        out.branch_target = target;
+        out.is_indirect_branch = false;
+        out.is_return = false;
+        out.is_branch = !out.is_call;
+        out.operands[2].has_target = true;
+        out.operands[2].target = target;
+        note_target_code(out, "absolute_target");
+    }
+    // Floating-point arithmetic, conversions and comparisons can raise exceptions and accrue them in fflags, and an
+    // instruction whose rounding-mode field is 7 (dynamic) rounds by frm (RISC-V Unprivileged ISA, F extension:
+    // "Floating-Point Control and Status Register", "Rounding Modes"). LLVM leaves both out of the opcode tables.
+    {
+        const llvm::StringRef bare = name.substr(0, name.find('_'));
+        const bool raises = name_in(bare.str().c_str(),
+            { "FADD", "FSUB", "FMUL", "FDIV", "FSQRT", "FMADD", "FMSUB", "FNMADD", "FNMSUB", "FMIN", "FMAX", "FEQ",
+                "FLT", "FLE", "FCVT", "FCVTMOD", "FROUND", "FROUNDNX", "FMINM", "FMAXM", "FLTQ", "FLEQ" });
+        if (raises) {
+            const unsigned flags = ctx.regs.find("FFLAGS");
+            if (flags != 0) {
+                add_register(out.regs_written, ctx.regs.get(flags), true);
+            }
+            const unsigned last = ctx.inst.getNumOperands() == 0 ? 0 : ctx.inst.getNumOperands() - 1;
+            const unsigned frm = ctx.regs.find("FRM");
+            if (frm != 0 && ctx.inst.getNumOperands() > 0 && ctx.is_imm(last) && ctx.imm(last) == 7) {
+                add_register(out.regs_read, ctx.regs.get(frm), true);
+            }
+            note_target_code(out, "fp_state");
+        }
+    }
     // The same for direct jumps: `j` (JAL that links x0) is a branch, not a call.
     if (name == "JAL" || name == "C_J" || name == "C_JAL") {
         const bool jump_call = name == "C_JAL" || (name == "JAL" && ctx.is_reg(0) && ctx.reg_id(0) != zero);
