@@ -2672,6 +2672,18 @@ def test_riscv_exact_integer_to_double_conversions_write_no_fflags():
     for code in ("53850542", "537505d0", "537525d2"):
         assert "fflags" in regs(decode(rv, feats, 0x1000, code)[0].regs_written), code
 
+def test_aarch64_writeback_base_that_is_also_transferred_is_unpredictable():
+    # A pre-indexed or post-indexed store or load whose base is also the transferred register is CONSTRAINED UNPREDICTABLE
+    # (Arm ARM, STR (immediate): wback && n == t && n != 31, Unpredictable_WBOVERLAPST; LDR (immediate),
+    # Unpredictable_WBOVERLAPLD). SP as the base is excluded and a floating-point register cannot overlap an X register.
+    # Bytes: str w25, [x25, #-44]! (394f1db8); strb w28, [x28], #-46 (9c271d38); ldrsw x1, [x1], #4 (214480b8); controls:
+    # str x1, [sp, #8]! (e18f00f8), str d1, [x1, #8]! (218c00fc), ldr x1, [x2, #8]! (418c40f8), stp x1, x2, [x3, #16]!
+    # (610881a9). LLVM does not decode the pair and load forms with the overlap.
+    for code in ("394f1db8", "9c271d38", "214480b8"):
+        assert decode(A64, A64_FEATURES, 0x1000, code)[0].unpredictable, code
+    for code in ("e18f00f8", "218c00fc", "418c40f8", "610881a9"):
+        assert not decode(A64, A64_FEATURES, 0x1000, code)[0].unpredictable, code
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
