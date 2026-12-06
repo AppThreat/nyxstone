@@ -114,6 +114,23 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         out.is_syscall = true;
         note_target_code(out, "flag:syscall");
     }
+    // `j`, `jal` and `jalx` replace the low 28 bits of the address of the delay slot, PC + 4, with the field shifted
+    // left by two, so the target is in the 256 MiB region of the delay slot and not of the jump (MIPS32 Architecture, J
+    // and JAL: PC(GPRLEN-1..28) || instr_index || 0b00).
+    if (out.has_branch_target && name_in(name, { "J", "JAL", "JALX" })) {
+        uint64_t target = (ctx.address + 4) & ~uint64_t { 0x0fffffff };
+        target |= out.branch_target & 0x0fffffff;
+        if (!ctx.triple.isArch64Bit()) {
+            target &= 0xffffffffULL;
+        }
+        out.branch_target = target;
+        for (StructuredOperand& operand : out.operands) {
+            if (operand.has_target) {
+                operand.target = target;
+            }
+        }
+        note_target_code(out, "jump_region");
+    }
     // LLVM's tables give branches and jumps an implicit definition of $at because the assembler may expand them
     // through it. The instruction itself writes no $at.
     remove_implicit_register(out.regs_written, ctx.regs.find("AT"));
