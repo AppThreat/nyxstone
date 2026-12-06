@@ -2616,6 +2616,50 @@ def test_arm_strd_base_update_forms_and_blx_pc_in_thumb():
     assert thumb("f847").unpredictable and arm("3fff2fe1").unpredictable
     assert not arm("3eff2fe1").unpredictable and not thumb("4047").unpredictable and not thumb("7847").unpredictable
 
+def test_x86_mxcsr_cache_hint_and_arpl_directions():
+    # LDMXCSR loads four bytes and STMXCSR stores four (Intel SDM, LDMXCSR, STMXCSR). CLFLUSH, CLFLUSHOPT, CLWB and the
+    # PREFETCH instructions name a cache line and move no data (Intel SDM), so their direction is None. ARPL with a memory
+    # destination reads and may write it (Intel SDM, ARPL), in 32-bit mode; in 64-bit mode 63 08 is movsxd, a read.
+    # Bytes: ldmxcsr [rax] (0fae10), vldmxcsr (c5f8ae10), stmxcsr (0fae18), vstmxcsr (c5f8ae18), clflush [rdi] (0fae3f),
+    # clflushopt (660fae3f), clwb (660fae37), prefetcht0 [rax] (0f1808), arpl [eax], cx (6308, i386).
+    for code in ("0fae10", "c5f8ae10"):
+        assert (access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).direction.name,
+                access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).width_bytes) == ("Read", 4), code
+    for code in ("0fae18", "c5f8ae18"):
+        assert (access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).direction.name,
+                access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).width_bytes) == ("Write", 4), code
+    for code in ("0fae3f", "660fae3f", "660fae37", "0f1808"):
+        insn = decode("x86_64-linux-gnu", "+clflushopt,+clwb", 0x1000, code)[0]
+        assert access(insn).direction.name == "None_" and not insn.may_load and not insn.may_store, code
+        assert regs(insn.regs_read) == {"rdi"} or regs(insn.regs_read) == {"rax"}
+    assert access(decode("i386-linux-gnu", "", 0x1000, "6308")[0]).direction.name == "ReadWrite"
+    assert access(decode("x86_64-linux-gnu", "", 0x1000, "6308")[0]).direction.name == "Read"
+
+
+def test_x86_address_size_override_clears_upper_and_ignores_rex():
+    # A write of a 32-bit register in 64-bit mode clears bits 63:32 (Intel SDM Vol. 1, 3.4.1.1), so the ESI, EDI and ECX
+    # writes of a string instruction or a loop under the 0x67 prefix clear their upper halves. A REX prefix does not change
+    # the address size, and REX before a legacy prefix is ignored (Intel SDM Vol. 2, 2.2.1): 48 67 e1 b2 uses ECX. Bytes:
+    # addr32 movsb (67a4), rep movsb (f367a4), stosb (67aa), lodsb (67ac), scasb (67ae), insb (676c), loop (67e2fe), loope
+    # (67e1fe), loopne (67e0fe), 66 67 loop (6667e2fe), loope with REX.W (4867e1b2).
+    for code in ("67a4", "f367a4", "67aa", "67ac", "67ae", "676c", "67e2fe", "67e1fe", "67e0fe", "6667e2fe", "4867e1b2"):
+        insn = decode("x86_64-linux-gnu", "", 0x1000, code)[0]
+        implicit = [e for e in insn.regs_written if e.implicit and e.reg.asm_name in ("esi", "edi", "ecx")]
+        assert implicit and all(e.clears_upper for e in implicit), code
+    assert "ecx" in regs(decode("x86_64-linux-gnu", "", 0x1000, "4867e1b2")[0].regs_written)
+    assert "rcx" in regs(decode("x86_64-linux-gnu", "", 0x1000, "48e1b2")[0].regs_written)
+
+
+def test_x86_ud1_register_form_and_byte_multiply():
+    # UD1 evaluates no operand (Intel SDM, UD), so neither the register nor the memory form lists a register. The byte MUL
+    # and IMUL write AX (AX <- AL * r/m8, Intel SDM, MUL, IMUL); AL is part of AX and is not listed as a second write.
+    # Bytes: ud1 ecx, eax (0fb9c8); mul byte ptr [r8] (41f620); mul ah (f6e4); imul byte ptr [rcx] (f629).
+    insn = decode("x86_64-linux-gnu", "", 0x1000, "0fb9c8")[0]
+    assert not insn.regs_read and not insn.regs_written and len(insn.operands) >= 2
+    for code in ("41f620", "f6e4", "f629"):
+        written = regs(decode("x86_64-linux-gnu", "", 0x1000, code)[0].regs_written)
+        assert "ax" in written and "al" not in written, code
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
