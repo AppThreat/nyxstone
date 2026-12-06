@@ -275,6 +275,15 @@ namespace {
             return;
         }
         set_operand_role(out, operand, "register_list", out.operands[operand].memory_index);
+        // A list that runs past d31 is UNPREDICTABLE (Arm ARM, VLD1 to VLD4, VST1 to VST4, VTBL and VTBX: "d + regs >
+        // 32", "n + length > 32"); the registers beyond d31 do not exist.
+        const llvm::StringRef first_name = ctx.regs.info().getName(ctx.reg_id(operand));
+        unsigned first_number = 0;
+        if (first_name.starts_with("D") && !first_name.drop_front(1).getAsInteger(10, first_number)
+            && first_number + count > 32) {
+            out.unpredictable = true;
+            note_target_code(out, "unpredictable");
+        }
         for (unsigned index = 1; index < count; ++index) {
             const unsigned next = d_register_after(ctx, ctx.reg_id(operand), index);
             if (next != 0) {
@@ -328,6 +337,12 @@ namespace {
 
     // The status-register facts that LLVM's tables leave out or get wrong, and the decoded values of packed
     // immediates.
+    bool starts_with_any(llvm::StringRef name, std::initializer_list<const char*> prefixes)
+    {
+        return std::any_of(
+            prefixes.begin(), prefixes.end(), [&](const char* prefix) { return name.starts_with(prefix); });
+    }
+
     void decode_field_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb);
 
     void decode_registers_and_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
@@ -364,6 +379,34 @@ namespace {
                 add_register(out.regs_read, ctx.regs.get(spsr), true);
                 note_target_code(out, "status_register");
             }
+        }
+
+        // A data-processing instruction with the S bit and the PC as destination (`subs pc, lr, #4`, `movs pc, lr`) is
+        // an exception return: it copies the SPSR to the CPSR as it writes the PC (Arm ARM, SUBS PC, LR and related
+        // instructions, A32: ADC, ADD, AND, BIC, EOR, MOV, MVN, ORR, RSB, RSC, SBC and SUB).
+        const bool writes_pc
+            = std::any_of(out.operands.begin(), out.operands.end(), [](const StructuredOperand& operand) {
+                  return operand.kind == OperandKind::Register && operand.is_def && operand.reg.name == "PC";
+              });
+        const bool sets_cpsr
+            = std::any_of(out.operands.begin(), out.operands.end(), [](const StructuredOperand& operand) {
+                  return operand.kind == OperandKind::Register && operand.is_def && operand.reg.name == "CPSR";
+              });
+        if (!thumb && writes_pc && sets_cpsr && cpsr != 0 && spsr != 0
+            && starts_with_any(
+                bare, { "ADC", "ADD", "AND", "BIC", "EOR", "MOV", "MVN", "ORR", "RSB", "RSC", "SBC", "SUB" })) {
+            add_register(out.regs_read, ctx.regs.get(spsr), true);
+            out.is_return = true;
+            note_target_code(out, "status_register");
+            note_target_code(out, "flag:return");
+        } else if (!thumb && writes_pc
+            && starts_with_any(bare,
+                { "MUL", "MLA", "MLS", "UMULL", "SMULL", "UMLAL", "SMLAL", "UMAAL", "SMUA", "SMLA", "SMUL", "SMMLA",
+                    "SMMUL", "SMLS", "SMMLS" })) {
+            // A multiply with the PC as a destination is UNPREDICTABLE (Arm ARM, MUL, MLA, UMULL, SMLAL and the
+            // others).
+            out.unpredictable = true;
+            note_target_code(out, "unpredictable");
         }
 
         const int rotated = modified_immediate_operand(ctx, bare);
@@ -649,7 +692,11 @@ namespace {
         // The table lookups with three or four table registers name only the first of them.
         if (bare.starts_with("VTBL") || bare.starts_with("VTBX")) {
             const bool lookup = bare.starts_with("VTBL");
-            const unsigned registers = bare.ends_with("3") ? 3 : bare.ends_with("4") ? 4 : 0;
+            const unsigned registers = bare.ends_with("1") ? 1
+                : bare.ends_with("2")                      ? 2
+                : bare.ends_with("3")                      ? 3
+                : bare.ends_with("4")                      ? 4
+                                                           : 0;
             const unsigned list = ctx.desc.getNumDefs() + (lookup ? 0 : 1);
             if (registers != 0) {
                 expand_d_list(ctx, out, list, registers, false);
@@ -731,6 +778,18 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
     }
 
     decode_arm_memory(ctx, out, bare, thumb);
+    // VLD3 and VLD4 with the PC as base register and a base update are UNPREDICTABLE (Arm ARM, VLD3 and VLD4, "if n ==
+    // 15
+    // ... then UNPREDICTABLE"). The access is kept but not described as complete.
+    if (bare.starts_with("VLD3") || bare.starts_with("VLD4")) {
+        for (MemoryAccess& access : out.memory) {
+            if (access.writeback != Writeback::None && access.base.valid() && access.base.name == "PC") {
+                access.decomposed = false;
+                out.unpredictable = true;
+                note_target_code(out, "unpredictable");
+            }
+        }
+    }
     decode_registers_and_values(ctx, out, bare, thumb);
     decode_special_forms(ctx, out, bare, thumb);
 

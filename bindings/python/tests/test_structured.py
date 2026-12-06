@@ -2232,6 +2232,136 @@ def test_ppc_load_and_reserve_only_reads():
     assert access(ldarx).direction.name == "Read" and access(ldarx).width_bytes == 8
 
 
+def test_x86_every_relative_branch_wraps_at_the_operand_size():
+    # With an operand size of 16 bits the new IP is (IP + rel) AND 0xFFFF for CALL, JMP, Jcc, LOOP and JCXZ alike (Intel
+    # SDM, LOOP/LOOPcc, JCXZ/JECXZ: "if OperandSize = 16 then EIP <- EIP AND 0000FFFFH"). 66 e2 f0 (loop -16) at
+    # 0x40000000 gives (0x40000003 - 16) & 0xffff = 0xfff3; without the prefix the sum is not truncated.
+    for code, mnemonic in (("66e2f0", "loop"), ("66e1f0", "loope"), ("66e0f0", "loopne"), ("66e3f0", "jecxz")):
+        (insn,) = decode("i386-linux-gnu", "", 0x40000000, code)
+        assert insn.assembly.split()[0] == mnemonic and insn.branch_target == 0xFFF3, code
+    (plain,) = decode("i386-linux-gnu", "", 0x40000000, "e2f0")
+    assert plain.branch_target == 0x40000002 - 16
+    # In 64-bit mode the target is the full 64-bit sum (Intel SDM, LOOP: RIP <- RIP + rel8).
+    (wide,) = decode("x86_64-linux-gnu", "", 0x40000000, "e2f0")
+    assert wide.branch_target == 0x40000002 - 16
+
+
+def test_x86_st0_is_explicit_only_when_the_printer_names_it():
+    # FCMOVcc writes ST(0) from ST(i) and reads both; FST and FSTP ST(i) read ST(0) and write ST(i) (Intel SDM, FCMOVcc and
+    # FST/FSTP). The printer writes `st` for FCMOVcc and for `fst st(0)` as the destination; the source of `fst` is never named, so its read of ST(0) is implicit, as for
+    # `fst st(1)`. Bytes: da c1 (fcmovb st, st(1)); dd d0 (fst st(0)); dd d1 (fst st(1)).
+    fcmov = decode("x86_64-linux-gnu", "", 0, "dac1")[0]
+    assert _implicit(fcmov.regs_read, "st") == [False] and _implicit(fcmov.regs_written, "st") == [False]
+    assert _implicit(fcmov.regs_read, "st(1)") == [False]
+    fst0 = decode("x86_64-linux-gnu", "", 0, "ddd0")[0]
+    assert _implicit(fst0.regs_read, "st") == [True] and _implicit(fst0.regs_written, "st") == [False]
+    fst1 = decode("x86_64-linux-gnu", "", 0, "ddd1")[0]
+    assert _implicit(fst1.regs_read, "st") == [True] and _implicit(fst1.regs_written, "st(1)") == [False]
+
+
+def test_x86_ascii_adjust_instructions_use_ax_as_the_manual_says():
+    # AAA and AAS compute AX <- AX + 106H and AX <- AX - 6 with AH <- AH - 1, so they read and write AX, and read AF and
+    # CF; AAM reads AL and writes AX (AH <- AL / imm8, AL <- AL mod imm8); AAD reads AX and writes AX; DAA and DAS read and
+    # write AL only (Intel SDM, AAA, AAS, AAM, AAD, DAA, DAS). Bytes: 37, 3f, d4 0a, d5 0a, 27, 2f in 32-bit mode.
+    for code, read, written in (("37", {"ax", "flags"}, {"ax", "flags"}), ("3f", {"ax", "flags"}, {"ax", "flags"}),
+                                ("d40a", {"al"}, {"ax", "flags"}), ("d50a", {"ax"}, {"ax", "flags"}),
+                                ("27", {"al", "flags"}, {"al", "flags"}), ("2f", {"al", "flags"}, {"al", "flags"})):
+        (insn,) = decode("i386-linux-gnu", "", 0x1000, code)
+        assert (regs(insn.regs_read), regs(insn.regs_written)) == (read, written), code
+
+
+def test_arm_exception_returns_read_the_spsr():
+    # SUBS PC, LR, #imm and MOVS PC, LR (A32) restore the CPSR from the SPSR as they write the PC (Arm ARM, SUBS PC, LR and
+    # related instructions). Bytes: subs pc, lr, #4 (04f05ee2); movs pc, lr (0ef0b0e1); subs pc, lr, r1, lsl #2 (01f15ee0).
+    for code in ("04f05ee2", "0ef0b0e1", "01f15ee0"):
+        insn = arm(code)
+        assert insn.kind.name == "Return", code
+        assert {"lr", "spsr"} <= regs(insn.regs_read) and {"pc", "cpsr"} <= regs(insn.regs_written), code
+    # A plain `sub pc, lr, #4` has no S bit and restores nothing.
+    assert "spsr" not in regs(arm("04f04ee2").regs_read)
+
+
+def test_arm_vld3_and_vld4_with_the_pc_and_a_base_update_are_not_complete():
+    # VLD3 and VLD4 with Rn = 15 are UNPREDICTABLE when the base is updated (Arm ARM, VLD3 and VLD4 (multiple structures)),
+    # so no confident access is reported. Without the update the access is complete. Bytes: vld3.8 {d0-d2}, [pc]! (0d042ff4),
+    # vld4.8 {d0-d3}, [pc]! (0d002ff4), vld3.8 {d0-d2}, [pc], r2 (02042ff4), vld3.8 {d0-d2}, [pc] (0f042ff4), vld3.8
+    # {d0-d2}, [r1]! (0d0421f4).
+    for code in ("0d042ff4", "0d002ff4", "02042ff4"):
+        assert arm(code).memory_incomplete and "unpredictable" in arm(code).target_code, code
+    assert not arm("0f042ff4").memory_incomplete
+    assert not arm("0d0421f4").memory_incomplete and access(arm("0d0421f4")).width_bytes == 24
+
+
+def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_text():
+    # FCMOVcc ST(0), ST(i) and FADD ST(0), ST(i) write ST(0) and read ST(0) and ST(i); FST and FSTP ST(i) read ST(0) and write
+    # ST(i) (Intel SDM, FCMOVcc, FADD, FST). When ST(i) is ST(0) the printer still writes `st` as the destination, so the
+    # write of ST(0) is explicit; `fst st(0)` and `fstp st(0)` do not name the source, so their read of ST(0) is implicit.
+    # Controls dac9 (fcmove st, st(1)), d8c1 (fadd st, st(1)) and ddd1 (fst st(1)) have the same flags.
+    def x87(code):
+        return decode("x86_64-linux-gnu", "", 0, code)[0]
+
+    for code in ("dac8", "dbc0", "dad8", "dac0", "dac9", "d8c0", "d8c8", "d8e0", "d8e8", "d8f0", "d8f8", "d8c1", "dcc0",
+                 "dce0", "dce8", "dcf0", "dcf8"):
+        assert _implicit(x87(code).regs_read, "st") == [False], code
+    for code in ("dac8", "dbc0", "dad8", "dac0", "dac9", "d8c0", "d8c8", "d8e0", "d8e8", "d8f0", "d8f8", "d8c1", "dcc0",
+                 "dce0", "dce8", "dcf0", "dcf8"):
+        assert _implicit(x87(code).regs_written, "st") == [False], code
+    for code in ("ddd0", "ddd8"):
+        insn = x87(code)
+        assert _implicit(insn.regs_read, "st") == [True] and _implicit(insn.regs_written, "st") == [False], code
+    for code in ("ddd1", "ddd9"):
+        insn = x87(code)
+        assert _implicit(insn.regs_read, "st") == [True] and _implicit(insn.regs_written, "st(1)") == [False], code
+
+
+def test_arm_multiplies_that_write_the_pc_are_unpredictable_and_no_return():
+    # Only the data-processing instructions of SUBS PC, LR and related instructions (ADC, ADD, AND, BIC, EOR, MOV, MVN,
+    # ORR, RSB, RSC, SBC, SUB with S and Rd = PC) are exception returns. A multiply with the PC as RdLo or RdHi is
+    # UNPREDICTABLE (Arm ARM, SMLAL, UMLAL). Bytes: smlalsvc pc, r6, r0, r2 (90f2f670); umlalsls r6, pc, r0, r2 (9062bf90).
+    for code in ("90f2f670", "9062bf90"):
+        insn = arm(code)
+        assert insn.unpredictable and "unpredictable" in insn.target_code, code
+        assert insn.kind.name == "Other" and not insn.is_return and "spsr" not in regs(insn.regs_read), code
+    # A multiply with ordinary registers and the exception returns are not marked.
+    assert not arm("9062a690").unpredictable
+    assert not arm("04f05ee2").unpredictable and arm("04f05ee2").kind.name == "Return"
+    # The vld3 and vld4 forms with the PC as base and a base update carry the same marker.
+    assert arm("0d042ff4").unpredictable and not arm("0f042ff4").unpredictable
+
+
+def test_x86_ud_register_forms_touch_no_memory():
+    # UD0 and UD1 raise #UD whatever their operands (Intel SDM, UD). The register form `ud1 esp, ecx` has no memory
+    # operand and is a trap with no incomplete memory access. Bytes: 0f b9 e1.
+    for triple in ("i386-linux-gnu", "x86_64-linux-gnu"):
+        (reg,) = decode(triple, "", 0x1000, "0fb9e1")
+        assert reg.kind.name == "Trap" and not reg.memory_incomplete and not reg.memory and not reg.may_load
+
+
+def test_arm_neon_lists_past_d31_are_unpredictable():
+    # VTBL and VTBX are UNPREDICTABLE when n + length > 32, and VLD1 to VLD4 and VST1 to VST4 when d + regs > 32 (Arm ARM).
+    # Bytes: vtbl.8 d25, {d31, ...}, d21 in Thumb (ffffa59b, a table of four registers from d31); in ARM state vld1.8 with
+    # four registers from d30 (0fe261f4) against the valid list from d26 (0fa261f4).
+    vtbl = thumb("ffffa59b")
+    assert vtbl.unpredictable and "unpredictable" in vtbl.target_code
+    assert arm("0fe261f4").unpredictable
+    assert not arm("0fa261f4").unpredictable
+
+
+def test_x86_ud_instructions_access_no_memory_even_with_a_memory_operand():
+    # UD0, UD1 and UD2 raise #UD when they are decoded and evaluate no operand (Intel SDM, UD), so `ud1 ecx, [eax]`
+    # (0f b9 08), `ud1 eax, [eax + 8]` (0f b9 40 08), which sanitizers emit as a trap, and `ud2` (0f 0b) have no memory
+    # access and no load or store flag. The ModRM operands stay, and the base register is not read.
+    for triple in ("i386-linux-gnu", "x86_64-linux-gnu"):
+        for code in ("0fb908", "0fb94008", "0f0b"):
+            (insn,) = decode(triple, "", 0x1000, code)
+            assert insn.kind.name == "Trap" and not insn.memory and not insn.memory_incomplete, code
+            assert not insn.may_load and not insn.may_store, code
+            assert all(op.memory_index == -1 for op in insn.operands), code
+    (ud1,) = decode("i386-linux-gnu", "", 0x1000, "0fb908")
+    assert [op.role for op in ud1.operands if op.role] == ["base", "scale", "index", "displacement", "segment"]
+    assert "eax" not in regs(ud1.regs_read)
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

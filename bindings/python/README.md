@@ -39,7 +39,7 @@ The package and the LLVM version it is linked with are available at run time:
 ```python
 import nyxstone
 
-nyxstone.__version__   # '0.3.2'
+nyxstone.__version__   # '0.3.3'
 nyxstone.llvm_version  # '23.1.7'
 ```
 
@@ -164,6 +164,10 @@ Each result carries:
 - `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so
   that a consumer can tell the two apart.
 
+`unpredictable` is set for the encodings that the architecture manual calls UNPREDICTABLE (ARM `vld3` and `vld4` with
+the PC as base and a base update, ARM multiplies that write the PC, NEON register lists that run past d31), which also
+have `unpredictable` in `target_code`. The x86 `ud0`, `ud1` and `ud2` raise #UD at decode: they have no memory access
+and no load or store flag even with a memory-form ModRM byte, and the base and index registers are not read.
 `memory_incomplete` is set when an opcode loads or stores and this library does not decompose its address. The
 zero register (`xzr`, MIPS `$zero`, RISC-V `x0`) and x86's `eiz` never appear in the register lists. `structured_to_dict`
 turns a result into plain data.

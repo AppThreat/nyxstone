@@ -343,6 +343,37 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "x87_top");
     }
 
+    // x87 instructions whose operand st(i) is st(0) alias the implicit ST(0) of the descriptor. A register list holds a
+    // register once, so the flag follows the printed text: the destination that the printer writes first (`st` or
+    // `st(0)` of `fadd st, st(0)`, `fcmove st, st(0)`) is an explicit write, and the source ST(0) of `fst st(0)` and
+    // `fstp st(0)`, which the printer does not name, is an implicit read.
+    {
+        const llvm::StringRef text = ctx.text.trim();
+        const size_t space = text.find_first_of(" \t");
+        const std::string mnemonic = text.substr(0, space).lower();
+        std::string first;
+        if (space != llvm::StringRef::npos) {
+            first = text.substr(space).split(',').first.trim().lower();
+        }
+        const unsigned top_id = ctx.regs.find("ST0");
+        const bool destination_is_top = first == "st" || first == "st(0)";
+        const bool arithmetic = llvm::StringRef(mnemonic).starts_with("fcmov")
+            || name_in(mnemonic.c_str(), { "fadd", "fmul", "fsub", "fsubr", "fdiv", "fdivr" });
+        if (top_id != 0 && destination_is_top && arithmetic) {
+            for (RegisterAccess& entry : out.regs_written) {
+                if (entry.reg == ctx.regs.get(top_id)) {
+                    entry.implicit = false;
+                }
+            }
+        } else if (top_id != 0 && first == "st(0)" && (mnemonic == "fst" || mnemonic == "fstp")) {
+            for (RegisterAccess& entry : out.regs_read) {
+                if (entry.reg == ctx.regs.get(top_id)) {
+                    entry.implicit = true;
+                }
+            }
+        }
+    }
+
     // `arpl r/m16, r16` reads and may write the destination and sets ZF (Intel SDM, ARPL).
     if (name.starts_with("ARPL")) {
         if (ctx.is_reg(0)) {
@@ -695,12 +726,13 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         handled = true;
     }
 
-    // A near branch with a 16-bit operand size outside 64-bit mode (a rel16 form, or a rel8 form with the effective
-    // operand size of 16) wraps the new instruction pointer at 16 bits: IP <- (IP + rel) AND 0xFFFF (Intel SDM, CALL,
-    // JMP and Jcc, operand size 16).
+    // A relative branch with an effective operand size of 16 bits outside 64-bit mode wraps the new instruction pointer
+    // at 16 bits: IP <- (IP + rel) AND 0xFFFF (Intel SDM, CALL, JMP, Jcc, LOOP and JCXZ, operand size 16). This holds
+    // for the rel16 and the rel8 forms alike, so it keys on the operand size and not on the opcode.
     if (ctx.triple.getArch() != llvm::Triple::x86_64 && out.has_branch_target
-        && (name_in(name, { "CALLpcrel16", "JMP_2", "JCC_2" })
-            || (name_in(name, { "JMP_1", "JCC_1" }) && operand_size_is_16(ctx, out)))) {
+        && std::any_of(out.operands.begin(), out.operands.end(),
+            [](const StructuredOperand& operand) { return operand.kind == OperandKind::PcRelative; })
+        && operand_size_is_16(ctx, out)) {
         out.branch_target &= 0xffff;
         for (StructuredOperand& operand : out.operands) {
             if (operand.has_target) {
@@ -716,6 +748,42 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         const char* const accumulator = name == "CWD" ? "AX" : name == "CDQ" ? "EAX" : "RAX";
         remove_implicit_register(out.regs_written, ctx.regs.find(accumulator));
         note_target_code(out, "sign_extension_pair");
+    }
+
+    // `aaa` and `aas` adjust AL and AH together: AX <- AX + 106H and AX <- AX - 6 with AH <- AH - 1 (Intel SDM, AAA,
+    // AAS), so they read AX, where LLVM lists AL only.
+    if (name_in(name, { "AAA", "AAS" })) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("AL"));
+        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("AX")), true);
+        note_target_code(out, "bcd_adjust");
+    }
+
+    // `ud0`, `ud1` and `ud2` raise #UD when they are decoded and evaluate no operand, so they access no memory even
+    // with a memory-form ModRM byte (`ud1 eax, dword ptr [eax + 8]`), and nothing reads the base or index register
+    // (Intel SDM, UD). The operands stay in the operand list.
+    if (name.starts_with("UD0") || name.starts_with("UD1") || name_in(name, { "UD2", "TRAP" })) {
+        for (const StructuredOperand& operand : out.operands) {
+            const bool address_register
+                = operand.kind == OperandKind::Register && (operand.role == "base" || operand.role == "index");
+            // A register that is also the first, non-address operand (`ud1 eax, [eax + 8]`) stays.
+            const bool also_operand
+                = std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& other) {
+                      return other.kind == OperandKind::Register && other.role.empty() && other.reg == operand.reg;
+                  });
+            if (address_register && !also_operand) {
+                out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                                        [&](const RegisterAccess& entry) { return entry.reg == operand.reg; }),
+                    out.regs_read.end());
+            }
+        }
+        out.memory.clear();
+        for (StructuredOperand& operand : out.operands) {
+            operand.memory_index = -1;
+        }
+        out.may_load = false;
+        out.may_store = false;
+        out.memory_incomplete = false;
+        return;
     }
 
     // Fences and system instructions are flagged as loads and stores to keep them in order, and touch no address.

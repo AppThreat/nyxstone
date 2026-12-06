@@ -267,13 +267,25 @@ struct StructuredInstruction {
 
     std::vector<StructuredOperand> operands;
     /// Registers the instruction reads, explicit ones first in operand order, then implicit ones.
+    /// A register appears once in a list, whatever roles it has, so `implicit` is decided per register: it is false
+    /// when the printed instruction names the register in the role that the list stands for (a read or a write), and
+    /// true otherwise. Where an operand aliases an implicit register, the roles are told apart by the printed text: for
+    /// the x87 `fadd st, st(0)` and `fcmove st, st(0)` the written `st` is explicit, and for `fst st(0)` and `fstp
+    /// st(0)` the read of ST(0), which the printer does not name, is implicit while the write is explicit.
     std::vector<RegisterAccess> regs_read;
     /// Registers the instruction writes, in the same order.
     std::vector<RegisterAccess> regs_written;
     std::vector<MemoryAccess> memory;
     /// The opcode touches memory (`may_load` or `may_store`) and no access was found for it, or an access is not
-    /// decomposed. Counts instructions that this build leaves incomplete.
+    /// decomposed. Counts instructions that this build leaves incomplete. It is also set, with `unpredictable` in
+    /// `target_code`, for an encoding that the architecture manual calls UNPREDICTABLE (ARM `vld3` and `vld4` with the
+    /// PC as base register and a base update), whose behaviour is not defined.
     bool memory_incomplete = false;
+    /// The encoding is UNPREDICTABLE in the architecture manual, and `target_code` has `unpredictable`. Set for ARM
+    /// `vld3` and `vld4` with the PC as base register and a base update, for ARM multiplies that write the PC, and for
+    /// NEON register lists that run past d31 (`vtbl`, `vtbx`, `vld1` to `vld4`, `vst1` to `vst4`). What
+    /// the instruction does is not defined, so its other fields describe only what the encoding says.
+    bool unpredictable = false;
 
     /// ARM32 only: the instruction carries a condition and it is not "always".
     bool has_condition = false;
