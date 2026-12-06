@@ -721,6 +721,116 @@ namespace {
 } // namespace
 
 namespace {
+    bool is_pc(const RegisterRef& reg) { return reg.name == "PC" || reg.name == "R15"; }
+
+    void mark_unpredictable(StructuredInstruction& out)
+    {
+        out.unpredictable = true;
+        note_target_code(out, "unpredictable");
+    }
+
+    // The encodings of the load and store instructions that the Arm ARM calls UNPREDICTABLE, by class:
+    // - LDM, and VLD1 to VLD4, with the PC as base register (n == 15), and T32 LDM with LR and PC both in the list
+    //   (P == 1 && M == 1);
+    // - LDREX and STREX with the PC as register or base (t == 15, n == 15);
+    // - a register offset that is the PC (m == 15) in LDR, LDRB, STR, STRB, LDRH and the like;
+    // - STREX, STLEX and the byte, halfword and doubleword forms with the status register the same as the data or the
+    //   base register (d == t, d == n);
+    // - a base update with the PC as base or with the base the same as the transferred register (wback && (n == 15 ||
+    //   n == t));
+    // - LDRD and STRD with the PC as second register;
+    // - BLX (register) with the PC (m == 15).
+    void mark_unpredictable_memory_forms(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
+    {
+        (void)thumb;
+        const auto explicit_registers = [&](const std::vector<RegisterAccess>& list) {
+            std::vector<RegisterRef> found;
+            for (const RegisterAccess& entry : list) {
+                if (!entry.implicit) {
+                    found.push_back(entry.reg);
+                }
+            }
+            return found;
+        };
+        const MemoryAccess* access = out.memory.empty() ? nullptr : &out.memory.front();
+        const bool base_is_pc = access != nullptr && access->base.valid() && is_pc(access->base);
+        const bool load_multiple = bare.starts_with("LDM") || bare.starts_with("sysLDM");
+        const bool neon_load = bare.starts_with("VLD");
+        const bool exclusive_load = bare.starts_with("LDREX") || bare.starts_with("LDAEX");
+        const bool exclusive_store = bare.starts_with("STREX") || bare.starts_with("STLEX");
+
+        if ((load_multiple || neon_load || exclusive_load || exclusive_store) && base_is_pc) {
+            mark_unpredictable(out);
+        }
+        if (neon_load && base_is_pc && access->writeback != Writeback::None) {
+            // The access is kept but not described as complete.
+            for (MemoryAccess& each : out.memory) {
+                each.decomposed = false;
+            }
+        }
+        if (ctx.name.starts_with("t2LDM") || ctx.name.starts_with("t2sysLDM")) {
+            bool has_lr = false;
+            bool has_pc = false;
+            for (const RegisterRef& reg : explicit_registers(out.regs_written)) {
+                has_lr = has_lr || reg.name == "LR" || reg.name == "R14";
+                has_pc = has_pc || is_pc(reg);
+            }
+            if (has_lr && has_pc) {
+                mark_unpredictable(out);
+            }
+        }
+        if (exclusive_load) {
+            for (const RegisterRef& reg : explicit_registers(out.regs_written)) {
+                if (is_pc(reg)) {
+                    mark_unpredictable(out);
+                }
+            }
+        }
+        if (exclusive_store && ctx.is_reg(0)) {
+            // The status register is the first operand; the data register follows, then the base register.
+            const unsigned status = ctx.reg_id(0);
+            for (unsigned index = 1; index < ctx.inst.getNumOperands(); ++index) {
+                const llvm::MCOperandInfo* info = ctx.operand_info(index);
+                if (ctx.is_reg(index) && (info == nullptr || !info->isPredicate()) && ctx.reg_id(index) == status
+                    && status != 0) {
+                    mark_unpredictable(out);
+                    break;
+                }
+            }
+            if (is_pc(ctx.regs.get(status))) {
+                mark_unpredictable(out);
+            }
+        }
+        if (access != nullptr && access->index.valid() && is_pc(access->index)
+            && (bare.starts_with("LDR") || bare.starts_with("STR"))) {
+            mark_unpredictable(out);
+        }
+        if (access != nullptr && access->writeback != Writeback::None
+            && (bare.starts_with("LDR") || bare.starts_with("STR")) && access->base.valid()) {
+            const auto same = std::count_if(
+                out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
+                    return operand.kind == OperandKind::Register && operand.role.empty() && operand.reg == access->base;
+                });
+            if (base_is_pc || same >= 2) {
+                mark_unpredictable(out);
+            }
+        }
+        if ((bare.starts_with("LDRD") || bare.starts_with("STRD")) && access != nullptr) {
+            for (const RegisterRef& reg :
+                explicit_registers(bare.starts_with("LDRD") ? out.regs_written : out.regs_read)) {
+                if (is_pc(reg)) {
+                    mark_unpredictable(out);
+                }
+            }
+        }
+        if ((bare == "BLX" || bare == "BLXr" || bare == "tBLXr") && ctx.is_reg(0)
+            && is_pc(ctx.regs.get(ctx.reg_id(0)))) {
+            mark_unpredictable(out);
+        }
+    }
+} // namespace
+
+namespace {
     void decode_arm_memory(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb);
 }
 
@@ -778,18 +888,30 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
     }
 
     decode_arm_memory(ctx, out, bare, thumb);
-    // VLD3 and VLD4 with the PC as base register and a base update are UNPREDICTABLE (Arm ARM, VLD3 and VLD4, "if n ==
-    // 15
-    // ... then UNPREDICTABLE"). The access is kept but not described as complete.
-    if (bare.starts_with("VLD3") || bare.starts_with("VLD4")) {
-        for (MemoryAccess& access : out.memory) {
-            if (access.writeback != Writeback::None && access.base.valid() && access.base.name == "PC") {
-                access.decomposed = false;
-                out.unpredictable = true;
-                note_target_code(out, "unpredictable");
+    // An instruction with an optional flag-setting definition (the `cc_out` operand of `adc.w`) writes the CPSR only
+    // when that operand names it; with no register there the implicit CPSR definition of the opcode does not happen
+    // (Arm ARM, ADC: the flags change only with the S suffix).
+    for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+        const llvm::MCOperandInfo* info = ctx.operand_info(index);
+        if (info != nullptr && info->isOptionalDef() && ctx.reg_id(index) == 0) {
+            const unsigned status = ctx.regs.find("CPSR");
+            if (status != 0) {
+                remove_implicit_register(out.regs_written, status);
             }
         }
     }
+    // These instructions set the sticky Q flag of the APSR on saturation or overflow (Arm ARM, QADD, QDADD, QDSUB,
+    // QSUB, SMLABB, SMLAD, SMLAWB, SMLSD, SMUAD, SSAT, SSAT16, USAT, USAT16).
+    if (name_in(bare,
+            { "QADD", "QSUB", "QDADD", "QDSUB", "SMLABB", "SMLABT", "SMLATB", "SMLATT", "SMLAWB", "SMLAWT", "SMLAD",
+                "SMLADX", "SMLSD", "SMLSDX", "SMUAD", "SMUADX", "SSAT", "SSAT16", "USAT", "USAT16" })) {
+        const unsigned status = ctx.regs.find("CPSR");
+        if (status != 0) {
+            add_register(out.regs_written, ctx.regs.get(status), true);
+            note_target_code(out, "q_flag");
+        }
+    }
+    mark_unpredictable_memory_forms(ctx, out, bare, thumb);
     decode_registers_and_values(ctx, out, bare, thumb);
     decode_special_forms(ctx, out, bare, thumb);
 
