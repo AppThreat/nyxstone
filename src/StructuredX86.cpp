@@ -197,9 +197,9 @@ namespace {
 
     // Whether the operand size is 16 bits outside 64-bit mode: in 16-bit mode without an operand-size prefix (0x66), in
     // 32-bit mode with one (Intel SDM Vol. 1, 3.3.1).
-    bool operand_size_is_16(const Context& ctx, const StructuredInstruction& out)
+    bool operand_size_is_16(const Context& ctx, const StructuredInstruction& out, bool include_64_bit_mode = false)
     {
-        if (ctx.triple.getArch() == llvm::Triple::x86_64) {
+        if (ctx.triple.getArch() == llvm::Triple::x86_64 && !include_64_bit_mode) {
             return false;
         }
         const bool mode16 = ctx.triple.getEnvironment() == llvm::Triple::CODE16 || ctx.sti.checkFeatures("+16bit-mode");
@@ -751,6 +751,104 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         remove_implicit_register(out.regs_read, ctx.regs.find("AL"));
         add_register(out.regs_read, ctx.regs.get(ctx.regs.find("AX")), true);
         note_target_code(out, "bcd_adjust");
+    }
+
+    // `popcnt` reads its source and writes only the destination register and the flags (Intel SDM, POPCNT); LLVM flags
+    // the memory form as a store.
+    if (name.starts_with("POPCNT") && !out.memory.empty()) {
+        out.memory.front().direction = AccessDirection::Read;
+        out.may_store = false;
+        note_target_code(out, "popcnt_read");
+    }
+
+    // The state-save instructions write the area and the state-restore instructions read it (Intel SDM, FXSAVE,
+    // FXRSTOR, XSAVE, XRSTOR, FNSAVE, FRSTOR, FNSTENV, FLDENV). LLVM gives the first four both flags. FXSAVE's area is
+    // 512 bytes, FNSAVE's 108 (94 with a 16-bit operand size) and FNSTENV's 28 (14); XSAVE's size depends on CPUID.
+    if (!out.memory.empty()) {
+        const bool save = name.starts_with("FXSAVE") || name.starts_with("XSAVE") || name.starts_with("FSAVE")
+            || name.starts_with("FNSAVE") || name.starts_with("FSTENV") || name.starts_with("FNSTENV");
+        const bool restore = name.starts_with("FXRSTOR") || name.starts_with("XRSTOR") || name.starts_with("FRSTOR")
+            || name.starts_with("FLDENV");
+        if (save || restore) {
+            MemoryAccess& area = out.memory.front();
+            area.direction = save ? AccessDirection::Write : AccessDirection::Read;
+            out.may_load = restore;
+            out.may_store = save;
+            const bool short_form = operand_size_is_16(ctx, out, true);
+            uint32_t width = 0;
+            if (name.starts_with("FXSAVE") || name.starts_with("FXRSTOR")) {
+                width = 512;
+            } else if (name.contains("SAVE") && name.starts_with("F")) {
+                width = short_form ? 94 : 108;
+            } else if (name.starts_with("FRSTOR")) {
+                width = short_form ? 94 : 108;
+            } else if (name.contains("ENV")) {
+                width = short_form ? 14 : 28;
+            }
+            if (width != 0) {
+                area.width_bytes = width;
+                area.width_source = "opcode";
+            }
+        }
+    }
+
+    // `loop`, `loope`, `loopne`, `jcxz` and `jecxz` use the count register that the address size selects: RCX, ECX or
+    // CX. The loops decrement it and `loope` and `loopne` also read ZF (Intel SDM, LOOP/LOOPcc, JCXZ).
+    if (name_in(name, { "LOOP", "LOOPE", "LOOPNE", "JCXZ", "JECXZ", "JRCXZ" })) {
+        const unsigned bits = address_bits(ctx, out);
+        const unsigned count = ctx.regs.find(bits == 64 ? "RCX" : bits == 32 ? "ECX" : "CX");
+        if (count != 0) {
+            add_register(out.regs_read, ctx.regs.get(count), true);
+            if (name.starts_with("LOOP")) {
+                add_register(out.regs_written, ctx.regs.get(count), true);
+            }
+        }
+        if (name == "LOOPE" || name == "LOOPNE") {
+            add_register(out.regs_read, ctx.regs.get(ctx.regs.find("EFLAGS")), true);
+        }
+        note_target_code(out, "count_register");
+    }
+
+    // `rdtsc` and `rdtscp` load EDX:EAX (and `rdtscp` ECX): in 64-bit mode the upper halves of RAX, RDX and RCX are
+    // cleared (Intel SDM, RDTSC, RDTSCP).
+    if (name_in(name, { "RDTSC", "RDTSCP" })) {
+        const bool is64 = ctx.triple.getArch() == llvm::Triple::x86_64;
+        for (RegisterAccess& entry : out.regs_written) {
+            const struct {
+                const char* wide;
+                const char* narrow;
+            } pairs[] = { { "RAX", "EAX" }, { "RDX", "EDX" }, { "RCX", "ECX" } };
+            for (const auto& pair : pairs) {
+                if (entry.reg.name == pair.wide || entry.reg.name == pair.narrow) {
+                    entry.reg = ctx.regs.get(ctx.regs.find(pair.narrow));
+                    entry.clears_upper = is64;
+                }
+            }
+        }
+        note_target_code(out, "rdtsc_width");
+    }
+
+    // `leave` sets RSP from RBP and pops RBP: it reads RBP and the memory at it, and writes RSP and RBP, not reading
+    // RSP (Intel SDM, LEAVE).
+    if (name == "LEAVE" || name == "LEAVE64") {
+        remove_implicit_register(out.regs_read, stack_pointer(ctx));
+        note_target_code(out, "leave_registers");
+    }
+
+    // `lea` computes an address and accesses no segment, so a segment override is ignored (Intel SDM, LEA).
+    if (name.starts_with("LEA")) {
+        for (const char* segment : { "CS", "DS", "ES", "FS", "GS", "SS" }) {
+            const unsigned id = ctx.regs.find(segment);
+            if (id != 0
+                && !std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
+                       return operand.kind == OperandKind::Register && operand.role.empty()
+                           && operand.reg.name == segment;
+                   })) {
+                out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                                        [&](const RegisterAccess& entry) { return entry.reg.name == segment; }),
+                    out.regs_read.end());
+            }
+        }
     }
 
     // `ud0`, `ud1` and `ud2` raise #UD when they are decoded and evaluate no operand, so they access no memory even
