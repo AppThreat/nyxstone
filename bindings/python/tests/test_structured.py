@@ -2331,12 +2331,10 @@ def test_arm_multiplies_that_write_the_pc_are_unpredictable_and_no_return():
 
 def test_x86_ud_register_forms_touch_no_memory():
     # UD0 and UD1 raise #UD whatever their operands (Intel SDM, UD). The register form `ud1 esp, ecx` has no memory
-    # operand and is a trap with no incomplete memory access; the memory form keeps its operand. Bytes: 0f b9 e1, 0f b9 08.
+    # operand and is a trap with no incomplete memory access. Bytes: 0f b9 e1.
     for triple in ("i386-linux-gnu", "x86_64-linux-gnu"):
         (reg,) = decode(triple, "", 0x1000, "0fb9e1")
         assert reg.kind.name == "Trap" and not reg.memory_incomplete and not reg.memory and not reg.may_load
-        (mem,) = decode(triple, "", 0x1000, "0fb908")
-        assert mem.kind.name == "Trap" and not mem.memory_incomplete and len(mem.memory) == 1
 
 
 def test_arm_neon_lists_past_d31_are_unpredictable():
@@ -2347,6 +2345,21 @@ def test_arm_neon_lists_past_d31_are_unpredictable():
     assert vtbl.unpredictable and "unpredictable" in vtbl.target_code
     assert arm("0fe261f4").unpredictable
     assert not arm("0fa261f4").unpredictable
+
+
+def test_x86_ud_instructions_access_no_memory_even_with_a_memory_operand():
+    # UD0, UD1 and UD2 raise #UD when they are decoded and evaluate no operand (Intel SDM, UD), so `ud1 ecx, [eax]`
+    # (0f b9 08), `ud1 eax, [eax + 8]` (0f b9 40 08), which sanitizers emit as a trap, and `ud2` (0f 0b) have no memory
+    # access and no load or store flag. The ModRM operands stay, and the base register is not read.
+    for triple in ("i386-linux-gnu", "x86_64-linux-gnu"):
+        for code in ("0fb908", "0fb94008", "0f0b"):
+            (insn,) = decode(triple, "", 0x1000, code)
+            assert insn.kind.name == "Trap" and not insn.memory and not insn.memory_incomplete, code
+            assert not insn.may_load and not insn.may_store, code
+            assert all(op.memory_index == -1 for op in insn.operands), code
+    (ud1,) = decode("i386-linux-gnu", "", 0x1000, "0fb908")
+    assert [op.role for op in ud1.operands if op.role] == ["base", "scale", "index", "displacement", "segment"]
+    assert "eax" not in regs(ud1.regs_read)
 
 
 if __name__ == "__main__":

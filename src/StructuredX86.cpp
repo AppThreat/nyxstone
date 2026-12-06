@@ -283,12 +283,6 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             note_target_code(out, "flag:trap");
         }
         out.is_trap = true;
-        // The register form of `ud0` and `ud1` (`ud1 esp, ecx`) has no memory operand. LLVM flags the opcodes as loads
-        // for the memory form, which raises #UD all the same (Intel SDM, UD).
-        if (((name.starts_with("UD0") || name.starts_with("UD1")) && name.ends_with("r")) || name == "UD2") {
-            out.may_load = false;
-            out.memory_incomplete = false;
-        }
     }
     if (name_in(name, { "SYSCALL", "SYSENTER" }) || (name == "INT" && ctx.is_imm(0) && ctx.imm(0) == 0x80)) {
         out.is_syscall = true;
@@ -762,6 +756,34 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         remove_implicit_register(out.regs_read, ctx.regs.find("AL"));
         add_register(out.regs_read, ctx.regs.get(ctx.regs.find("AX")), true);
         note_target_code(out, "bcd_adjust");
+    }
+
+    // `ud0`, `ud1` and `ud2` raise #UD when they are decoded and evaluate no operand, so they access no memory even
+    // with a memory-form ModRM byte (`ud1 eax, dword ptr [eax + 8]`), and nothing reads the base or index register
+    // (Intel SDM, UD). The operands stay in the operand list.
+    if (name.starts_with("UD0") || name.starts_with("UD1") || name_in(name, { "UD2", "TRAP" })) {
+        for (const StructuredOperand& operand : out.operands) {
+            const bool address_register
+                = operand.kind == OperandKind::Register && (operand.role == "base" || operand.role == "index");
+            // A register that is also the first, non-address operand (`ud1 eax, [eax + 8]`) stays.
+            const bool also_operand
+                = std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& other) {
+                      return other.kind == OperandKind::Register && other.role.empty() && other.reg == operand.reg;
+                  });
+            if (address_register && !also_operand) {
+                out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                                        [&](const RegisterAccess& entry) { return entry.reg == operand.reg; }),
+                    out.regs_read.end());
+            }
+        }
+        out.memory.clear();
+        for (StructuredOperand& operand : out.operands) {
+            operand.memory_index = -1;
+        }
+        out.may_load = false;
+        out.may_store = false;
+        out.memory_incomplete = false;
+        return;
     }
 
     // Fences and system instructions are flagged as loads and stores to keep them in order, and touch no address.
