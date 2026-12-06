@@ -723,26 +723,55 @@ namespace {
 namespace {
     bool is_pc(const RegisterRef& reg) { return reg.name == "PC" || reg.name == "R15"; }
 
+    // The number of a core register, or -1 for any other register.
+    int core_register_number(const RegisterRef& reg)
+    {
+        if (reg.name == "SP") {
+            return 13;
+        }
+        if (reg.name == "LR") {
+            return 14;
+        }
+        if (reg.name == "PC") {
+            return 15;
+        }
+        if (reg.name.size() >= 2 && reg.name[0] == 'R') {
+            int number = 0;
+            for (size_t index = 1; index < reg.name.size(); ++index) {
+                if (reg.name[index] < '0' || reg.name[index] > '9') {
+                    return -1;
+                }
+                number = number * 10 + (reg.name[index] - '0');
+            }
+            return number;
+        }
+        return -1;
+    }
+
     void mark_unpredictable(StructuredInstruction& out)
     {
         out.unpredictable = true;
         note_target_code(out, "unpredictable");
     }
 
-    // The encodings of the load and store instructions that the Arm ARM calls UNPREDICTABLE, by class:
-    // - LDM, and VLD1 to VLD4, with the PC as base register (n == 15), and T32 LDM with LR and PC both in the list
-    //   (P == 1 && M == 1);
+    // The encodings of the load and store instructions that the Arm ARM calls UNPREDICTABLE, by class. The literal
+    // forms (a PC base without a base update) are defined for LDR, LDRB, LDRH, LDRD, LDC, VLDR, PLD and the other
+    // loads that have a literal encoding, and so are not marked.
+    // - LDM and STM with the PC as base register (n == 15), and T32 LDM with LR and PC both in the list (P == 1 && M ==
+    //   1);
+    // - the structure loads and stores VLD1 to VLD4 and VST1 to VST4 with the PC as base register (n == 15);
+    // - LDC, STC, VLDM and VSTM with the PC as base and a base update (n == 15 && wback);
     // - LDREX and STREX with the PC as register or base (t == 15, n == 15);
     // - a register offset that is the PC (m == 15) in LDR, LDRB, STR, STRB, LDRH and the like;
     // - STREX, STLEX and the byte, halfword and doubleword forms with the status register the same as the data or the
     //   base register (d == t, d == n);
-    // - a base update with the PC as base or with the base the same as the transferred register (wback && (n == 15 ||
+    // - a base update with the PC as base or with the base the same as a transferred register (wback && (n == 15 ||
     //   n == t));
-    // - LDRD and STRD with the PC as second register;
+    // - A32 LDRD and STRD with an odd first register (Rt<0> == 1) or the PC as second register (t2 == 15), and T32
+    //   LDRD with the two registers the same (t == t2) or either of them the PC;
     // - BLX (register) with the PC (m == 15).
     void mark_unpredictable_memory_forms(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
     {
-        (void)thumb;
         const auto explicit_registers = [&](const std::vector<RegisterAccess>& list) {
             std::vector<RegisterRef> found;
             for (const RegisterAccess& entry : list) {
@@ -754,12 +783,20 @@ namespace {
         };
         const MemoryAccess* access = out.memory.empty() ? nullptr : &out.memory.front();
         const bool base_is_pc = access != nullptr && access->base.valid() && is_pc(access->base);
-        const bool load_multiple = bare.starts_with("LDM") || bare.starts_with("sysLDM");
-        const bool neon_load = bare.starts_with("VLD");
+        const bool multiple = bare.starts_with("LDM") || bare.starts_with("sysLDM") || bare.starts_with("STM")
+            || bare.starts_with("sysSTM");
+        const bool structure = bare.size() > 3 && (bare.starts_with("VLD") || bare.starts_with("VST")) && bare[3] >= '1'
+            && bare[3] <= '4';
+        const bool neon_load = bare.starts_with("VLD") && structure;
         const bool exclusive_load = bare.starts_with("LDREX") || bare.starts_with("LDAEX");
         const bool exclusive_store = bare.starts_with("STREX") || bare.starts_with("STLEX");
+        const bool coprocessor_or_vfp_multiple = bare.starts_with("LDC") || bare.starts_with("STC")
+            || bare.starts_with("VLDM") || bare.starts_with("VSTM");
 
-        if ((load_multiple || neon_load || exclusive_load || exclusive_store) && base_is_pc) {
+        if ((multiple || structure || exclusive_load || exclusive_store) && base_is_pc) {
+            mark_unpredictable(out);
+        }
+        if (coprocessor_or_vfp_multiple && base_is_pc && access->writeback != Writeback::None) {
             mark_unpredictable(out);
         }
         if (neon_load && base_is_pc && access->writeback != Writeback::None) {
@@ -815,12 +852,16 @@ namespace {
                 mark_unpredictable(out);
             }
         }
-        if ((bare.starts_with("LDRD") || bare.starts_with("STRD")) && access != nullptr) {
-            for (const RegisterRef& reg :
-                explicit_registers(bare.starts_with("LDRD") ? out.regs_written : out.regs_read)) {
-                if (is_pc(reg)) {
+        if ((bare.starts_with("LDRD") || bare.starts_with("STRD")) && access != nullptr && ctx.is_reg(0)
+            && ctx.is_reg(1)) {
+            const RegisterRef& first = ctx.regs.get(ctx.reg_id(0));
+            const RegisterRef& second = ctx.regs.get(ctx.reg_id(1));
+            if (thumb) {
+                if (bare.starts_with("LDRD") && (first == second || is_pc(first) || is_pc(second))) {
                     mark_unpredictable(out);
                 }
+            } else if ((core_register_number(first) & 1) == 1 || is_pc(second)) {
+                mark_unpredictable(out);
             }
         }
         if ((bare == "BLX" || bare == "BLXr" || bare == "tBLXr") && ctx.is_reg(0)
