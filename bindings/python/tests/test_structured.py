@@ -2232,6 +2232,44 @@ def test_ppc_load_and_reserve_only_reads():
     assert access(ldarx).direction.name == "Read" and access(ldarx).width_bytes == 8
 
 
+def test_x86_every_relative_branch_wraps_at_the_operand_size():
+    # With an operand size of 16 bits the new IP is (IP + rel) AND 0xFFFF for CALL, JMP, Jcc, LOOP and JCXZ alike (Intel
+    # SDM, LOOP/LOOPcc, JCXZ/JECXZ: "if OperandSize = 16 then EIP <- EIP AND 0000FFFFH"). 66 e2 f0 (loop -16) at
+    # 0x40000000 gives (0x40000003 - 16) & 0xffff = 0xfff3; without the prefix the sum is not truncated.
+    for code, mnemonic in (("66e2f0", "loop"), ("66e1f0", "loope"), ("66e0f0", "loopne"), ("66e3f0", "jecxz")):
+        (insn,) = decode("i386-linux-gnu", "", 0x40000000, code)
+        assert insn.assembly.split()[0] == mnemonic and insn.branch_target == 0xFFF3, code
+    (plain,) = decode("i386-linux-gnu", "", 0x40000000, "e2f0")
+    assert plain.branch_target == 0x40000002 - 16
+    # In 64-bit mode the target is the full 64-bit sum (Intel SDM, LOOP: RIP <- RIP + rel8).
+    (wide,) = decode("x86_64-linux-gnu", "", 0x40000000, "e2f0")
+    assert wide.branch_target == 0x40000002 - 16
+
+
+def test_x86_st0_is_explicit_only_when_the_printer_names_it():
+    # FCMOVcc writes ST(0) from ST(i) and reads both; FST and FSTP ST(i) read ST(0) and write ST(i) (Intel SDM, FCMOVcc and
+    # FST/FSTP). The printer writes `st` for FCMOVcc and for `fst st(0)`, so ST(0) is explicit there, and it does not for
+    # `fst st(1)`, where ST(0) is read implicitly. Bytes: da c1 (fcmovb st, st(1)); dd d0 (fst st(0)); dd d1 (fst st(1)).
+    fcmov = decode("x86_64-linux-gnu", "", 0, "dac1")[0]
+    assert _implicit(fcmov.regs_read, "st") == [False] and _implicit(fcmov.regs_written, "st") == [False]
+    assert _implicit(fcmov.regs_read, "st(1)") == [False]
+    fst0 = decode("x86_64-linux-gnu", "", 0, "ddd0")[0]
+    assert _implicit(fst0.regs_read, "st") == [False] and _implicit(fst0.regs_written, "st") == [False]
+    fst1 = decode("x86_64-linux-gnu", "", 0, "ddd1")[0]
+    assert _implicit(fst1.regs_read, "st") == [True] and _implicit(fst1.regs_written, "st(1)") == [False]
+
+
+def test_x86_ascii_adjust_instructions_use_ax_as_the_manual_says():
+    # AAA and AAS compute AX <- AX + 106H and AX <- AX - 6 with AH <- AH - 1, so they read and write AX, and read AF and
+    # CF; AAM reads AL and writes AX (AH <- AL / imm8, AL <- AL mod imm8); AAD reads AX and writes AX; DAA and DAS read and
+    # write AL only (Intel SDM, AAA, AAS, AAM, AAD, DAA, DAS). Bytes: 37, 3f, d4 0a, d5 0a, 27, 2f in 32-bit mode.
+    for code, read, written in (("37", {"ax", "flags"}, {"ax", "flags"}), ("3f", {"ax", "flags"}, {"ax", "flags"}),
+                                ("d40a", {"al"}, {"ax", "flags"}), ("d50a", {"ax"}, {"ax", "flags"}),
+                                ("27", {"al", "flags"}, {"al", "flags"}), ("2f", {"al", "flags"}, {"al", "flags"})):
+        (insn,) = decode("i386-linux-gnu", "", 0x1000, code)
+        assert (regs(insn.regs_read), regs(insn.regs_written)) == (read, written), code
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

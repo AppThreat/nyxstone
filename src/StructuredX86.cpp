@@ -695,12 +695,13 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         handled = true;
     }
 
-    // A near branch with a 16-bit operand size outside 64-bit mode (a rel16 form, or a rel8 form with the effective
-    // operand size of 16) wraps the new instruction pointer at 16 bits: IP <- (IP + rel) AND 0xFFFF (Intel SDM, CALL,
-    // JMP and Jcc, operand size 16).
+    // A relative branch with an effective operand size of 16 bits outside 64-bit mode wraps the new instruction pointer
+    // at 16 bits: IP <- (IP + rel) AND 0xFFFF (Intel SDM, CALL, JMP, Jcc, LOOP and JCXZ, operand size 16). This holds
+    // for the rel16 and the rel8 forms alike, so it keys on the operand size and not on the opcode.
     if (ctx.triple.getArch() != llvm::Triple::x86_64 && out.has_branch_target
-        && (name_in(name, { "CALLpcrel16", "JMP_2", "JCC_2" })
-            || (name_in(name, { "JMP_1", "JCC_1" }) && operand_size_is_16(ctx, out)))) {
+        && std::any_of(out.operands.begin(), out.operands.end(),
+            [](const StructuredOperand& operand) { return operand.kind == OperandKind::PcRelative; })
+        && operand_size_is_16(ctx, out)) {
         out.branch_target &= 0xffff;
         for (StructuredOperand& operand : out.operands) {
             if (operand.has_target) {
@@ -716,6 +717,14 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         const char* const accumulator = name == "CWD" ? "AX" : name == "CDQ" ? "EAX" : "RAX";
         remove_implicit_register(out.regs_written, ctx.regs.find(accumulator));
         note_target_code(out, "sign_extension_pair");
+    }
+
+    // `aaa` and `aas` adjust AL and AH together: AX <- AX + 106H and AX <- AX - 6 with AH <- AH - 1 (Intel SDM, AAA,
+    // AAS), so they read AX, where LLVM lists AL only.
+    if (name_in(name, { "AAA", "AAS" })) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("AL"));
+        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("AX")), true);
+        note_target_code(out, "bcd_adjust");
     }
 
     // Fences and system instructions are flagged as loads and stores to keep them in order, and touch no address.
