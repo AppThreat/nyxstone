@@ -604,17 +604,17 @@ namespace {
         const llvm::StringRef name = ctx.name;
         struct Form {
             const char* stem;
-            AccessDirection direction;
-            uint32_t width;
             int64_t scale;
+            uint32_t width;
+            AccessDirection direction;
             bool tags_only;
         };
         // The width is that of the data or, for `stg` and `st2g` and `ldg`, of the granules whose tags are accessed.
         static const Form FORMS[]
-            = { { "STZ2G", AccessDirection::Write, 32, 16, false }, { "STZG", AccessDirection::Write, 16, 16, false },
-                  { "ST2G", AccessDirection::Write, 32, 16, true }, { "STGP", AccessDirection::Write, 16, 16, false },
-                  { "STG", AccessDirection::Write, 16, 16, true }, { "LDG", AccessDirection::Read, 16, 16, true },
-                  { "LDRAA", AccessDirection::Read, 8, 8, false }, { "LDRAB", AccessDirection::Read, 8, 8, false } };
+            = { { "STZ2G", 16, 32, AccessDirection::Write, false }, { "STZG", 16, 16, AccessDirection::Write, false },
+                  { "ST2G", 16, 32, AccessDirection::Write, true }, { "STGP", 16, 16, AccessDirection::Write, false },
+                  { "STG", 16, 16, AccessDirection::Write, true }, { "LDG", 16, 16, AccessDirection::Read, true },
+                  { "LDRAA", 8, 8, AccessDirection::Read, false }, { "LDRAB", 8, 8, AccessDirection::Read, false } };
         for (const Form& form : FORMS) {
             if (!name.starts_with(form.stem)) {
                 continue;
