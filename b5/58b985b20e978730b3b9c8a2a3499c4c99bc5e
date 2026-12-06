@@ -1,0 +1,24 @@
+include/nyxstone_structured.h
+  s_d0f1d1015fe797::t_5ff8bc18434148 270-274
+src/StructuredX86.cpp
+  s_d0f1d1015fe797::t_bcac40a0425692 353,360-361
+  s_d0f1d1015fe797::t_ffd7042a6fca1a 346-352,354-359,362-376
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_074b29a6768fa1 2251-2252,2257,2295-2316
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b558b985b20e978730b3b9c8a2a3499c4c99bc5e",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
