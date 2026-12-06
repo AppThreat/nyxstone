@@ -114,6 +114,34 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
         }
     }
 
+    // The SPR field of `mfspr` and `mtspr` (and so of `mfxer 3`, which LLVM prints as `mfspr`) is an operand, and the
+    // opcodes that fix the register (`mflr`, `mtlr`, `mfctr`, `mtctr`) have none: their register is the implicit LR or
+    // CTR of the register lists. The field is the SPR number (Power ISA, Move From Special Purpose Register).
+    if (name_in(ctx.name, { "MFSPR", "MFSPR8", "MTSPR", "MTSPR8" })) {
+        const unsigned operand = ctx.name.starts_with("MF") ? 1 : 0;
+        if (operand < out.operands.size() && ctx.is_imm(operand)) {
+            out.operands[operand].has_value = true;
+            out.operands[operand].value = ctx.imm(operand);
+            out.operands[operand].value_meaning = "special_purpose_register";
+        }
+    }
+
+    // `bcctr` and `bcctrl` branch to the CTR and read no link register, and they never decrement the count register:
+    // the form with BO_2 = 0, which would, is invalid (Power ISA, Branch Conditional to Count Register). `bcctrl`
+    // writes LR.
+    if (ctx.name.contains("BCCTR")) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("LR"));
+        remove_implicit_register(out.regs_read, ctx.regs.find("LR8"));
+        if (ctx.is_imm(0) && (ctx.imm(0) & 4) == 0) {
+            out.unpredictable = true;
+            note_target_code(out, "unpredictable");
+        } else {
+            remove_implicit_register(out.regs_written, ctx.regs.find("CTR"));
+            remove_implicit_register(out.regs_written, ctx.regs.find("CTR8"));
+        }
+        note_target_code(out, "bcctr_registers");
+    }
+
     if (!out.may_load && !out.may_store) {
         return;
     }
