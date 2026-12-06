@@ -164,6 +164,8 @@ Each result carries:
 - `target_code`, the list of things that this library's own per-architecture code added to what LLVM's tables give, so
   that a consumer can tell the two apart.
 
+`unpredictable` is set for the encodings that the architecture manual calls UNPREDICTABLE (ARM `vld3` and `vld4` with
+the PC as base and a base update, ARM multiplies that write the PC), which also have `unpredictable` in `target_code`.
 `memory_incomplete` is set when an opcode loads or stores and this library does not decompose its address. The
 zero register (`xzr`, MIPS `$zero`, RISC-V `x0`) and x86's `eiz` never appear in the register lists. `structured_to_dict`
 turns a result into plain data.

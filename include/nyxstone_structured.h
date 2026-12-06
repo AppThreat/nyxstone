@@ -281,6 +281,10 @@ struct StructuredInstruction {
     /// `target_code`, for an encoding that the architecture manual calls UNPREDICTABLE (ARM `vld3` and `vld4` with the
     /// PC as base register and a base update), whose behaviour is not defined.
     bool memory_incomplete = false;
+    /// The encoding is UNPREDICTABLE in the architecture manual, and `target_code` has `unpredictable`. Set for ARM
+    /// `vld3` and `vld4` with the PC as base register and a base update, and for ARM multiplies that write the PC. What
+    /// the instruction does is not defined, so its other fields describe only what the encoding says.
+    bool unpredictable = false;
 
     /// ARM32 only: the instruction carries a condition and it is not "always".
     bool has_condition = false;

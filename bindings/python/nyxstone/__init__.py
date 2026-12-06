@@ -134,6 +134,7 @@ def structured_to_dict(insn: "StructuredInstruction") -> dict:
             for m in insn.memory
         ],
         "memory_incomplete": insn.memory_incomplete,
+        "unpredictable": insn.unpredictable,
         "condition": insn.condition or None,
         "it_position": insn.it_position,
         "it_length": insn.it_length,

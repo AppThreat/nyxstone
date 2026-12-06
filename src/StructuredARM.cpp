@@ -328,6 +328,12 @@ namespace {
 
     // The status-register facts that LLVM's tables leave out or get wrong, and the decoded values of packed
     // immediates.
+    bool starts_with_any(llvm::StringRef name, std::initializer_list<const char*> prefixes)
+    {
+        return std::any_of(
+            prefixes.begin(), prefixes.end(), [&](const char* prefix) { return name.starts_with(prefix); });
+    }
+
     void decode_field_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb);
 
     void decode_registers_and_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
@@ -368,16 +374,30 @@ namespace {
 
         // A data-processing instruction with the S bit and the PC as destination (`subs pc, lr, #4`, `movs pc, lr`) is
         // an exception return: it copies the SPSR to the CPSR as it writes the PC (Arm ARM, SUBS PC, LR and related
-        // instructions, A32).
-        if (!thumb && ctx.is_reg(0) && ctx.reg_id(0) != 0 && ctx.regs.get(ctx.reg_id(0)).name == "PC" && cpsr != 0
-            && spsr != 0
-            && std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
-                   return operand.kind == OperandKind::Register && operand.is_def && operand.reg.name == "CPSR";
-               })) {
+        // instructions, A32: ADC, ADD, AND, BIC, EOR, MOV, MVN, ORR, RSB, RSC, SBC and SUB).
+        const bool writes_pc
+            = std::any_of(out.operands.begin(), out.operands.end(), [](const StructuredOperand& operand) {
+                  return operand.kind == OperandKind::Register && operand.is_def && operand.reg.name == "PC";
+              });
+        const bool sets_cpsr
+            = std::any_of(out.operands.begin(), out.operands.end(), [](const StructuredOperand& operand) {
+                  return operand.kind == OperandKind::Register && operand.is_def && operand.reg.name == "CPSR";
+              });
+        if (!thumb && writes_pc && sets_cpsr && cpsr != 0 && spsr != 0
+            && starts_with_any(
+                bare, { "ADC", "ADD", "AND", "BIC", "EOR", "MOV", "MVN", "ORR", "RSB", "RSC", "SBC", "SUB" })) {
             add_register(out.regs_read, ctx.regs.get(spsr), true);
             out.is_return = true;
             note_target_code(out, "status_register");
             note_target_code(out, "flag:return");
+        } else if (!thumb && writes_pc
+            && starts_with_any(bare,
+                { "MUL", "MLA", "MLS", "UMULL", "SMULL", "UMLAL", "SMLAL", "UMAAL", "SMUA", "SMLA", "SMUL", "SMMLA",
+                    "SMMUL", "SMLS", "SMMLS" })) {
+            // A multiply with the PC as a destination is UNPREDICTABLE (Arm ARM, MUL, MLA, UMULL, SMLAL and the
+            // others).
+            out.unpredictable = true;
+            note_target_code(out, "unpredictable");
         }
 
         const int rotated = modified_immediate_operand(ctx, bare);
@@ -752,6 +772,7 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
         for (MemoryAccess& access : out.memory) {
             if (access.writeback != Writeback::None && access.base.valid() && access.base.name == "PC") {
                 access.decomposed = false;
+                out.unpredictable = true;
                 note_target_code(out, "unpredictable");
             }
         }

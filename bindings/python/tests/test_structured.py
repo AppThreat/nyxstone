@@ -2314,6 +2314,21 @@ def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_text(
         assert _implicit(insn.regs_read, "st") == [True] and _implicit(insn.regs_written, "st(1)") == [False], code
 
 
+def test_arm_multiplies_that_write_the_pc_are_unpredictable_and_no_return():
+    # Only the data-processing instructions of SUBS PC, LR and related instructions (ADC, ADD, AND, BIC, EOR, MOV, MVN,
+    # ORR, RSB, RSC, SBC, SUB with S and Rd = PC) are exception returns. A multiply with the PC as RdLo or RdHi is
+    # UNPREDICTABLE (Arm ARM, SMLAL, UMLAL). Bytes: smlalsvc pc, r6, r0, r2 (90f2f670); umlalsls r6, pc, r0, r2 (9062bf90).
+    for code in ("90f2f670", "9062bf90"):
+        insn = arm(code)
+        assert insn.unpredictable and "unpredictable" in insn.target_code, code
+        assert insn.kind.name == "Other" and not insn.is_return and "spsr" not in regs(insn.regs_read), code
+    # A multiply with ordinary registers and the exception returns are not marked.
+    assert not arm("9062a690").unpredictable
+    assert not arm("04f05ee2").unpredictable and arm("04f05ee2").kind.name == "Return"
+    # The vld3 and vld4 forms with the PC as base and a base update carry the same marker.
+    assert arm("0d042ff4").unpredictable and not arm("0f042ff4").unpredictable
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
