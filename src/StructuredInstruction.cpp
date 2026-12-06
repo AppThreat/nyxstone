@@ -491,12 +491,19 @@ StructuredInstruction StructuredBuilder::build(
     }
 
     // A register that the instruction printer writes as an operand (`add al, 5`, `in al, dx`, `shl ecx, cl`) is an
-    // explicit operand of the text, though LLVM lists it among the implicit uses and definitions of the opcode.
+    // explicit operand of the text, though LLVM lists it among the implicit uses and definitions of the opcode, unless
+    // it is also an operand of the MCInst.
     {
         const std::vector<std::string> printed = printed_operand_registers(text);
         for (std::vector<RegisterAccess>* list : { &out.regs_read, &out.regs_written }) {
             for (RegisterAccess& entry : *list) {
-                if (entry.implicit
+                // A register that is an operand of the MCInst is the instruction's own operand: `blx lr` names its
+                // target, and the link register that it writes stays implicit.
+                const bool is_operand
+                    = std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
+                          return operand.kind == OperandKind::Register && operand.reg == entry.reg;
+                      });
+                if (entry.implicit && !is_operand
                     && std::find(printed.begin(), printed.end(), llvm::StringRef(entry.reg.asm_name).lower())
                         != printed.end()) {
                     entry.implicit = false;
