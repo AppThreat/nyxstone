@@ -506,8 +506,9 @@ namespace {
         // BFC and BFI keep the inverted mask of the field in one operand, and SBFX and UBFX the lsb and the width
         // less one in two (Arm ARM, BFC, BFI, SBFX, UBFX).
         if (name_in(bare, { "BFC", "BFI" }) && last >= 0) {
-            const uint32_t inverted = ~static_cast<uint32_t>(ctx.imm(static_cast<unsigned>(last)));
-            if (inverted != 0) {
+            const uint32_t mask = static_cast<uint32_t>(ctx.imm(static_cast<unsigned>(last)));
+            if (mask != UINT32_MAX) {
+                const uint32_t inverted = ~mask;
                 const unsigned lsb = static_cast<unsigned>(llvm::countr_zero(inverted));
                 set_value(out, static_cast<unsigned>(last), lsb, "bitfield_lsb");
                 out.operands[static_cast<unsigned>(last)].value_width = static_cast<unsigned>(llvm::popcount(inverted));

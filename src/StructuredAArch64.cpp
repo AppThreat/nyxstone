@@ -455,7 +455,7 @@ namespace {
     // The values that the instruction encodings keep packed or in other units: logical immediates, shifted and
     // extended registers, condition codes, bit fields, move-wide shifts, floating-point and vector immediates and
     // system registers (Arm ARM, descriptions of the instructions).
-    void decode_operand_values(Context& ctx, StructuredInstruction& out)
+    void decode_operand_values(const Context& ctx, StructuredInstruction& out)
     {
         static const char* const CONDITIONS[]
             = { "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv" };
