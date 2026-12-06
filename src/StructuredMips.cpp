@@ -18,6 +18,36 @@
 namespace nyxstone::structured {
 
 namespace {
+
+    // True for the floating-point opcode families that can raise an IEEE exception (names as LLVM spells them, with the
+    // microMIPS and R6 suffixes removed). The suffix keeps the DSP and MSA opcodes of the same stems out.
+    bool is_fp_exception_opcode(llvm::StringRef name)
+    {
+        for (const char* suffix : { "_MMR6", "_MM", "_MM64" }) {
+            if (name.ends_with(suffix)) {
+                name = name.drop_back(llvm::StringRef(suffix).size());
+                break;
+            }
+        }
+        static const char* const ANY_FORMAT[] = { "CVT_", "TRUNC_", "ROUND_", "CEIL_", "FLOOR_" };
+        for (const char* prefix : ANY_FORMAT) {
+            if (name.starts_with(prefix)) {
+                return true;
+            }
+        }
+        static const char* const FP_FORMATS[] = { "_S", "_D", "_S32", "_D32", "_D64", "_PS", "_PS64" };
+        const bool fp_format = std::any_of(std::begin(FP_FORMATS), std::end(FP_FORMATS),
+            [&](const char* suffix) { return name.ends_with(suffix) && !name.ends_with("_DSP"); });
+        if (!fp_format) {
+            return false;
+        }
+        static const char* const ARITHMETIC[] = { "FADD", "FSUB", "FMUL", "FDIV", "FSQRT", "ADD_", "SUB_", "MUL_",
+            "DIV_", "SQRT_", "C_", "MADD_", "MSUB_", "NMADD_", "NMSUB_", "MADDF_", "MSUBF_", "RECIP_", "RSQRT_",
+            "FCMP_", "CMP_", "MIN_", "MAX_", "MINA_", "MAXA_", "RINT_", "ADDR_", "MULR_" };
+        return std::any_of(
+            std::begin(ARITHMETIC), std::end(ARITHMETIC), [&](const char* prefix) { return name.starts_with(prefix); });
+    }
+
     struct Stem {
         const char* name;
         uint32_t width;
@@ -114,6 +144,23 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         out.is_syscall = true;
         note_target_code(out, "flag:syscall");
     }
+    // `j`, `jal` and `jalx` replace the low 28 bits of the address of the delay slot, PC + 4, with the field shifted
+    // left by two, so the target is in the 256 MiB region of the delay slot and not of the jump (MIPS32 Architecture, J
+    // and JAL: PC(GPRLEN-1..28) || instr_index || 0b00).
+    if (out.has_branch_target && name_in(name, { "J", "JAL", "JALX" })) {
+        uint64_t target = (ctx.address + 4) & ~uint64_t { 0x0fffffff };
+        target |= out.branch_target & 0x0fffffff;
+        if (!ctx.triple.isArch64Bit()) {
+            target &= 0xffffffffULL;
+        }
+        out.branch_target = target;
+        for (StructuredOperand& operand : out.operands) {
+            if (operand.has_target) {
+                operand.target = target;
+            }
+        }
+        note_target_code(out, "jump_region");
+    }
     // LLVM's tables give branches and jumps an implicit definition of $at because the assembler may expand them
     // through it. The instruction itself writes no $at.
     remove_implicit_register(out.regs_written, ctx.regs.find("AT"));
@@ -181,6 +228,24 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "delay_slot");
     }
     ctx.state.delay_slot_pending = out.has_delay_slot;
+
+    // Floating-point arithmetic, conversions, truncations, roundings and compares can raise an IEEE exception, which
+    // sets the Cause and Flags fields of FCSR (MIPS32 Architecture, Floating Point Exceptions of ADD.fmt, SQRT.fmt,
+    // CVT.fmt, TRUNC.fmt, C.cond.fmt, CMP.cond.fmt and the others). FCR31 is written, implicit, whether or not the
+    // instruction reads it for the rounding mode: the conversions to integer round toward a fixed direction and read
+    // none. `abs`, `neg`, `mov`, `sel` and `class` raise no exception, and the MSA instructions write MSACSR instead.
+    if (is_fp_exception_opcode(name)) {
+        const unsigned fcsr = ctx.regs.find("FCR31");
+        const bool msa = std::any_of(out.regs_written.begin(), out.regs_written.end(), [](const RegisterAccess& entry) {
+            return llvm::StringRef(entry.reg.asm_name).starts_with("$w");
+        }) || std::any_of(out.regs_read.begin(), out.regs_read.end(), [](const RegisterAccess& entry) {
+            return llvm::StringRef(entry.reg.asm_name).starts_with("$w");
+        });
+        if (fcsr != 0 && !msa) {
+            add_register(out.regs_written, ctx.regs.get(fcsr), true);
+            note_target_code(out, "fcsr_flags");
+        }
+    }
 
     // `pref hint, offset(base)` names an address that it never accesses architecturally and cannot fault on (MIPS32
     // ISA manual, PREF). LLVM's tables mark it neither a load nor a store.

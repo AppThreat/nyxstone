@@ -114,6 +114,60 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
         }
     }
 
+    // The SPR field of `mfspr` and `mtspr` (and so of `mfxer 3`, which LLVM prints as `mfspr`) is an operand, and the
+    // opcodes that fix the register (`mflr`, `mtlr`, `mfctr`, `mtctr`) have none: their register is the implicit LR or
+    // CTR of the register lists. The field is the SPR number (Power ISA, Move From Special Purpose Register).
+    if (name_in(ctx.name, { "MFSPR", "MFSPR8", "MTSPR", "MTSPR8" })) {
+        const unsigned operand = ctx.name.starts_with("MF") ? 1 : 0;
+        if (operand < out.operands.size() && ctx.is_imm(operand)) {
+            out.operands[operand].has_value = true;
+            out.operands[operand].value = ctx.imm(operand);
+            out.operands[operand].value_meaning = "special_purpose_register";
+        }
+    }
+
+    // A branch reads the floating-point rounding mode of no instruction (LLVM lists RM as a use of the conditional
+    // branch classes). The BO field decides what a conditional branch reads and writes (Power ISA, Branch Conditional):
+    // the CTR is decremented and tested only when BO bit 2 (0x04) is 0, and the condition register bit is read only
+    // when BO bit 0 (0x10) is 0. The `+` and `-` hint forms change bits 3 and 4 of BO only. `bclr` and `bcctr` read LR
+    // and CTR as their target, `bcctr` never decrements the CTR (the form with BO bit 2 clear is invalid), and `bcctrl`
+    // and `bclrl` write LR.
+    if (ctx.desc.isBranch() || ctx.desc.isCall() || ctx.desc.isReturn()) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("RM"));
+        const bool is_ctr_target = ctx.name.contains("BCCTR");
+        if (is_ctr_target) {
+            remove_implicit_register(out.regs_read, ctx.regs.find("LR"));
+            remove_implicit_register(out.regs_read, ctx.regs.find("LR8"));
+        }
+        const bool has_bo = (ctx.name.starts_with("BC") || ctx.name.starts_with("gBC")) && ctx.is_imm(0)
+            && ctx.inst.getNumOperands() > 1 && ctx.is_reg(1);
+        if (has_bo) {
+            const int64_t bo = ctx.imm(0);
+            if (is_ctr_target && (bo & 4) == 0) {
+                out.unpredictable = true;
+                note_target_code(out, "unpredictable");
+            }
+            if ((bo & 4) != 0 || is_ctr_target) {
+                if (!is_ctr_target) {
+                    remove_implicit_register(out.regs_read, ctx.regs.find("CTR"));
+                    remove_implicit_register(out.regs_read, ctx.regs.find("CTR8"));
+                }
+                if (!(is_ctr_target && (bo & 4) == 0)) {
+                    remove_implicit_register(out.regs_written, ctx.regs.find("CTR"));
+                    remove_implicit_register(out.regs_written, ctx.regs.find("CTR8"));
+                }
+            }
+            if ((bo & 0x10) != 0 && ctx.reg_id(1) != 0) {
+                const RegisterRef& condition = ctx.regs.get(ctx.reg_id(1));
+                out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                                        [&](const RegisterAccess& entry) { return entry.reg == condition; }),
+                    out.regs_read.end());
+                out.operands[1].is_use = false;
+            }
+            note_target_code(out, "branch_bo");
+        }
+    }
+
     if (!out.may_load && !out.may_store) {
         return;
     }

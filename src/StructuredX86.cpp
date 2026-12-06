@@ -171,7 +171,8 @@ namespace {
         return true;
     }
 
-    // The width of an address in bits: the mode's, or the other one that the address-size prefix (0x67) selects.
+    // The width of an address in bits: the mode's, or the other one that the address-size prefix (0x67) selects. A REX
+    // prefix does not change it, and one that is followed by a legacy prefix is ignored (Intel SDM Vol. 2, 2.2.1).
     unsigned address_bits(const Context& ctx, const StructuredInstruction& out)
     {
         unsigned mode = 32;
@@ -182,7 +183,8 @@ namespace {
         }
         bool prefix = false;
         for (const uint8_t byte : out.bytes) {
-            const bool legacy = byte == 0xF0 || byte == 0xF2 || byte == 0xF3 || byte == 0x2E || byte == 0x36
+            const bool rex = mode == 64 && byte >= 0x40 && byte <= 0x4F;
+            const bool legacy = rex || byte == 0xF0 || byte == 0xF2 || byte == 0xF3 || byte == 0x2E || byte == 0x36
                 || byte == 0x3E || byte == 0x26 || byte == 0x64 || byte == 0x65 || byte == 0x66 || byte == 0x67;
             if (!legacy) {
                 break;
@@ -197,9 +199,9 @@ namespace {
 
     // Whether the operand size is 16 bits outside 64-bit mode: in 16-bit mode without an operand-size prefix (0x66), in
     // 32-bit mode with one (Intel SDM Vol. 1, 3.3.1).
-    bool operand_size_is_16(const Context& ctx, const StructuredInstruction& out)
+    bool operand_size_is_16(const Context& ctx, const StructuredInstruction& out, bool include_64_bit_mode = false)
     {
-        if (ctx.triple.getArch() == llvm::Triple::x86_64) {
+        if (ctx.triple.getArch() == llvm::Triple::x86_64 && !include_64_bit_mode) {
             return false;
         }
         const bool mode16 = ctx.triple.getEnvironment() == llvm::Triple::CODE16 || ctx.sti.checkFeatures("+16bit-mode");
@@ -343,29 +345,24 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "x87_top");
     }
 
-    // x87 instructions whose operand st(i) is st(0) alias the implicit ST(0) of the descriptor. A register list holds a
-    // register once, so the flag follows the printed text: the destination that the printer writes first (`st` or
-    // `st(0)` of `fadd st, st(0)`, `fcmove st, st(0)`) is an explicit write, and the source ST(0) of `fst st(0)` and
-    // `fstp st(0)`, which the printer does not name, is an implicit read.
+    // x87 instructions whose operand st(i) is st(0) alias the implicit ST(0) of the descriptor, and a register list
+    // holds a register once, so the flag follows the role that the printer names. The forms with ST(0) as destination
+    // (`fadd st, st(i)`, `fcmove st, st(i)`, opcodes `*_FST0r` and `CMOV*_F`) print it first, so its write is explicit,
+    // and so is the write of `fadd st(0), st` (`*_FrST0`, `*_FPrST0`) when st(i) is st(0). The source ST(0) of
+    // `fst st(i)` and `fstp st(i)` is never printed, so its read is implicit also when st(i) is st(0). The opcode and
+    // its operand decide this, not the printed text, so prefixes such as `addr32` do not change it.
     {
-        const llvm::StringRef text = ctx.text.trim();
-        const size_t space = text.find_first_of(" \t");
-        const std::string mnemonic = text.substr(0, space).lower();
-        std::string first;
-        if (space != llvm::StringRef::npos) {
-            first = text.substr(space).split(',').first.trim().lower();
-        }
         const unsigned top_id = ctx.regs.find("ST0");
-        const bool destination_is_top = first == "st" || first == "st(0)";
-        const bool arithmetic = llvm::StringRef(mnemonic).starts_with("fcmov")
-            || name_in(mnemonic.c_str(), { "fadd", "fmul", "fsub", "fsubr", "fdiv", "fdivr" });
-        if (top_id != 0 && destination_is_top && arithmetic) {
+        const bool operand_is_top = ctx.is_reg(0) && ctx.reg_id(0) == top_id;
+        const bool top_destination = (name.starts_with("CMOV") && name.ends_with("_F")) || name.ends_with("_FST0r")
+            || ((name.ends_with("_FrST0") || name.ends_with("_FPrST0")) && operand_is_top);
+        if (top_id != 0 && top_destination) {
             for (RegisterAccess& entry : out.regs_written) {
                 if (entry.reg == ctx.regs.get(top_id)) {
                     entry.implicit = false;
                 }
             }
-        } else if (top_id != 0 && first == "st(0)" && (mnemonic == "fst" || mnemonic == "fstp")) {
+        } else if (top_id != 0 && operand_is_top && name_in(name, { "ST_Frr", "ST_FPrr" })) {
             for (RegisterAccess& entry : out.regs_read) {
                 if (entry.reg == ctx.regs.get(top_id)) {
                     entry.implicit = true;
@@ -758,9 +755,155 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "bcd_adjust");
     }
 
+    // `popcnt` reads its source and writes only the destination register and the flags (Intel SDM, POPCNT); LLVM flags
+    // the memory form as a store.
+    if (name.starts_with("POPCNT") && !out.memory.empty()) {
+        out.memory.front().direction = AccessDirection::Read;
+        out.may_store = false;
+        note_target_code(out, "popcnt_read");
+    }
+
+    // `arpl` with a memory destination reads it for the comparison and writes it when its RPL is lower, so the access
+    // is a read-modify-write. In 64-bit mode opcode 0x63 is `movsxd`, and ARPL does not exist (Intel SDM, ARPL).
+    if (!out.memory.empty() && name.starts_with("ARPL")) {
+        out.memory.front().direction = AccessDirection::ReadWrite;
+        out.may_load = true;
+        out.may_store = true;
+    }
+    // `ldmxcsr` reads four bytes into MXCSR and `stmxcsr` writes four (Intel SDM, LDMXCSR, STMXCSR).
+    if (!out.memory.empty() && name_in(name, { "LDMXCSR", "VLDMXCSR", "STMXCSR", "VSTMXCSR" })) {
+        const bool load = name.contains("LDMXCSR");
+        out.memory.front().direction = load ? AccessDirection::Read : AccessDirection::Write;
+        out.memory.front().width_bytes = 4;
+        out.may_load = load;
+        out.may_store = !load;
+        note_target_code(out, "mxcsr_direction");
+    }
+    // `clflush`, `clflushopt`, `clwb` and the prefetches name a cache line and move no data (Intel SDM, CLFLUSH,
+    // CLFLUSHOPT, CLWB, PREFETCHh): the direction is None, as for the prefetches of the other architectures. The
+    // address is still resolved.
+    if (!out.memory.empty()
+        && (name.starts_with("CLFLUSH") || name.starts_with("CLWB") || name.starts_with("PREFETCH"))) {
+        out.memory.front().direction = AccessDirection::None;
+        out.may_load = false;
+        out.may_store = false;
+        note_target_code(out, "cache_hint");
+    }
+
+    // The state-save instructions write the area and the state-restore instructions read it (Intel SDM, FXSAVE,
+    // FXRSTOR, XSAVE, XRSTOR, FNSAVE, FRSTOR, FNSTENV, FLDENV). LLVM gives the first four both flags. FXSAVE's area is
+    // 512 bytes, FNSAVE's 108 (94 with a 16-bit operand size) and FNSTENV's 28 (14); XSAVE's size depends on CPUID.
+    if (!out.memory.empty()) {
+        const bool save = name.starts_with("FXSAVE") || name.starts_with("XSAVE") || name.starts_with("FSAVE")
+            || name.starts_with("FNSAVE") || name.starts_with("FSTENV") || name.starts_with("FNSTENV");
+        const bool restore = name.starts_with("FXRSTOR") || name.starts_with("XRSTOR") || name.starts_with("FRSTOR")
+            || name.starts_with("FLDENV");
+        if (save || restore) {
+            MemoryAccess& area = out.memory.front();
+            area.direction = save ? AccessDirection::Write : AccessDirection::Read;
+            out.may_load = restore;
+            out.may_store = save;
+            const bool short_form = operand_size_is_16(ctx, out, true);
+            uint32_t width = 0;
+            if (name.starts_with("FXSAVE") || name.starts_with("FXRSTOR")) {
+                width = 512;
+            } else if (name.contains("SAVE") && name.starts_with("F")) {
+                width = short_form ? 94 : 108;
+            } else if (name.starts_with("FRSTOR")) {
+                width = short_form ? 94 : 108;
+            } else if (name.contains("ENV")) {
+                width = short_form ? 14 : 28;
+            }
+            if (width != 0) {
+                area.width_bytes = width;
+                area.width_source = "opcode";
+            }
+        }
+    }
+
+    // `loop`, `loope`, `loopne`, `jcxz` and `jecxz` use the count register that the address size selects: RCX, ECX or
+    // CX. The loops decrement it and `loope` and `loopne` also read ZF (Intel SDM, LOOP/LOOPcc, JCXZ).
+    if (name_in(name, { "LOOP", "LOOPE", "LOOPNE", "JCXZ", "JECXZ", "JRCXZ" })) {
+        const unsigned bits = address_bits(ctx, out);
+        const unsigned count = ctx.regs.find(bits == 64 ? "RCX" : bits == 32 ? "ECX" : "CX");
+        if (count != 0) {
+            add_register(out.regs_read, ctx.regs.get(count), true);
+            if (name.starts_with("LOOP")) {
+                add_register(out.regs_written, ctx.regs.get(count), true);
+            }
+        }
+        if (name == "LOOPE" || name == "LOOPNE") {
+            add_register(out.regs_read, ctx.regs.get(ctx.regs.find("EFLAGS")), true);
+        }
+        note_target_code(out, "count_register");
+    }
+
+    // The one-operand byte `mul` and `imul` write AX, of which AL is a part, so AL is not listed as a second write
+    // (Intel SDM, MUL, IMUL: AX <- AL * r/m8). AL is still read.
+    if (name_in(name, { "MUL8r", "MUL8m", "IMUL8r", "IMUL8m" })) {
+        remove_implicit_register(out.regs_written, ctx.regs.find("AL"));
+        note_target_code(out, "byte_multiply_ax");
+    }
+    // A write of a 32-bit register in 64-bit mode clears bits 63:32 (Intel SDM Vol. 1, 3.4.1.1), also when the register
+    // is an implicit operand, as ESI, EDI and ECX are for a string instruction or a loop under an address-size prefix.
+    if (ctx.triple.getArch() == llvm::Triple::x86_64) {
+        for (RegisterAccess& entry : out.regs_written) {
+            if (entry.implicit && !entry.clears_upper) {
+                static const char* const NAMES[] = { "EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP", "ESP", "R8D",
+                    "R9D", "R10D", "R11D", "R12D", "R13D", "R14D", "R15D" };
+                if (std::any_of(std::begin(NAMES), std::end(NAMES),
+                        [&](const char* candidate) { return entry.reg.name == candidate; })) {
+                    entry.clears_upper = true;
+                }
+            }
+        }
+    }
+
+    // `rdtsc` and `rdtscp` load EDX:EAX (and `rdtscp` ECX): in 64-bit mode the upper halves of RAX, RDX and RCX are
+    // cleared (Intel SDM, RDTSC, RDTSCP).
+    if (name_in(name, { "RDTSC", "RDTSCP" })) {
+        const bool is64 = ctx.triple.getArch() == llvm::Triple::x86_64;
+        for (RegisterAccess& entry : out.regs_written) {
+            const struct {
+                const char* wide;
+                const char* narrow;
+            } pairs[] = { { "RAX", "EAX" }, { "RDX", "EDX" }, { "RCX", "ECX" } };
+            for (const auto& pair : pairs) {
+                if (entry.reg.name == pair.wide || entry.reg.name == pair.narrow) {
+                    entry.reg = ctx.regs.get(ctx.regs.find(pair.narrow));
+                    entry.clears_upper = is64;
+                }
+            }
+        }
+        note_target_code(out, "rdtsc_width");
+    }
+
+    // `leave` sets RSP from RBP and pops RBP: it reads RBP and the memory at it, and writes RSP and RBP, not reading
+    // RSP (Intel SDM, LEAVE).
+    if (name == "LEAVE" || name == "LEAVE64") {
+        remove_implicit_register(out.regs_read, stack_pointer(ctx));
+        note_target_code(out, "leave_registers");
+    }
+
+    // `lea` computes an address and accesses no segment, so a segment override is ignored (Intel SDM, LEA).
+    if (name.starts_with("LEA")) {
+        for (const char* segment : { "CS", "DS", "ES", "FS", "GS", "SS" }) {
+            const unsigned id = ctx.regs.find(segment);
+            if (id != 0
+                && !std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
+                       return operand.kind == OperandKind::Register && operand.role.empty()
+                           && operand.reg.name == segment;
+                   })) {
+                out.regs_read.erase(std::remove_if(out.regs_read.begin(), out.regs_read.end(),
+                                        [&](const RegisterAccess& entry) { return entry.reg.name == segment; }),
+                    out.regs_read.end());
+            }
+        }
+    }
+
     // `ud0`, `ud1` and `ud2` raise #UD when they are decoded and evaluate no operand, so they access no memory even
     // with a memory-form ModRM byte (`ud1 eax, dword ptr [eax + 8]`), and nothing reads the base or index register
-    // (Intel SDM, UD). The operands stay in the operand list.
+    // (Intel SDM, UD). The operands stay in the operand list, and neither register list has an entry.
     if (name.starts_with("UD0") || name.starts_with("UD1") || name_in(name, { "UD2", "TRAP" })) {
         for (const StructuredOperand& operand : out.operands) {
             const bool address_register
@@ -777,6 +920,8 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             }
         }
         out.memory.clear();
+        out.regs_read.clear();
+        out.regs_written.clear();
         for (StructuredOperand& operand : out.operands) {
             operand.memory_index = -1;
         }

@@ -106,7 +106,10 @@ struct StructuredOperand {
     /// `value_width` and `bitfield_width` (of `ubfx`, `sbfx`, `bfi`, `bfxil`, `ubfiz`, `sbfiz`, `bfc` and the extension
     /// aliases), `modified_immediate` and `float_bits` for vector and scalar immediates (the bit pattern for `fmov`),
     /// and `system_register` (the 16-bit encoding that LLVM keeps: bit 15 set, then op0 - 2, op1, CRn, CRm and op2 in
-    /// 1, 3, 4, 4 and 3 bits, with the register's name in `value_name`).
+    /// 1, 3, 4, 4 and 3 bits, with the register's name in `value_name`). PowerPC: `special_purpose_register` (the SPR
+    /// number of `mfspr` and `mtspr`, which LLVM also uses for `mfxer`; `mflr`, `mtlr`, `mfctr` and `mtctr` have no SPR
+    /// operand because the opcode fixes the register). Operands that the opcode fixes but LLVM keeps as operands stay
+    /// in the list, such as the L field of `sync` (0) and `lwsync` (1) and the field mask 255 of `mtcr`.
     bool has_value = false;
     int64_t value = 0;
     std::string value_meaning;
@@ -282,9 +285,16 @@ struct StructuredInstruction {
     /// PC as base register and a base update), whose behaviour is not defined.
     bool memory_incomplete = false;
     /// The encoding is UNPREDICTABLE in the architecture manual, and `target_code` has `unpredictable`. Set for ARM
-    /// `vld3` and `vld4` with the PC as base register and a base update, for ARM multiplies that write the PC, and for
-    /// NEON register lists that run past d31 (`vtbl`, `vtbx`, `vld1` to `vld4`, `vst1` to `vst4`). What
-    /// the instruction does is not defined, so its other fields describe only what the encoding says.
+    /// `vld3` and `vld4` with the PC as base register, for ARM multiplies that write the PC, and for
+    /// NEON register lists that run past d31 (`vtbl`, `vtbx`, `vld1` to `vld4`, `vst1` to `vst4`). The literal loads
+    /// (`ldr`, `ldrd`, `ldc`, `vldr`, `pld` with a PC base and no base update) are defined and not marked. Also set for
+    /// ARM `ldm`, `stm`, `vld1` to `vld4` and `vst1` to `vst4` with the PC as base, `ldc`, `stc`, `vldm` and `vstm`
+    /// with the PC as base and a base update, `ldrex` with the PC as base or destination, `strex` whose status register
+    /// is its data or base register, a register offset that is the PC, a base update whose base is the PC or the
+    /// transfer register, A32 `ldrd` and `strd` with an odd first register or the PC as second register, T32 `ldrd`
+    /// with equal or PC registers, `blx` of the PC, T32 `ldm` with both LR and PC, AArch64 `stxr`, `stlxr`, `stxp` and
+    /// `stlxp` whose status register is a data or base register, and PowerPC `bcctr` and `bcctrl` with BO bit 2 clear.
+    /// What the instruction does is not defined, so its other fields describe only what the encoding says.
     bool unpredictable = false;
 
     /// ARM32 only: the instruction carries a condition and it is not "always".

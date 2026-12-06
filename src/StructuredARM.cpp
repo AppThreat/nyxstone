@@ -721,6 +721,167 @@ namespace {
 } // namespace
 
 namespace {
+    bool is_pc(const RegisterRef& reg) { return reg.name == "PC" || reg.name == "R15"; }
+
+    // The number of a core register, or -1 for any other register.
+    int core_register_number(const RegisterRef& reg)
+    {
+        if (reg.name == "SP") {
+            return 13;
+        }
+        if (reg.name == "LR") {
+            return 14;
+        }
+        if (reg.name == "PC") {
+            return 15;
+        }
+        if (reg.name.size() >= 2 && reg.name[0] == 'R') {
+            int number = 0;
+            for (size_t index = 1; index < reg.name.size(); ++index) {
+                if (reg.name[index] < '0' || reg.name[index] > '9') {
+                    return -1;
+                }
+                number = number * 10 + (reg.name[index] - '0');
+            }
+            return number;
+        }
+        return -1;
+    }
+
+    void mark_unpredictable(StructuredInstruction& out)
+    {
+        out.unpredictable = true;
+        note_target_code(out, "unpredictable");
+    }
+
+    // The encodings of the load and store instructions that the Arm ARM calls UNPREDICTABLE, by class. The literal
+    // forms (a PC base without a base update) are defined for LDR, LDRB, LDRH, LDRD, LDC, VLDR, PLD and the other
+    // loads that have a literal encoding, and so are not marked.
+    // - LDM and STM with the PC as base register (n == 15), and T32 LDM with LR and PC both in the list (P == 1 && M ==
+    //   1);
+    // - the structure loads and stores VLD1 to VLD4 and VST1 to VST4 with the PC as base register (n == 15);
+    // - LDC, STC, VLDM and VSTM with the PC as base and a base update (n == 15 && wback);
+    // - LDREX and STREX with the PC as register or base (t == 15, n == 15);
+    // - a register offset that is the PC (m == 15) in LDR, LDRB, STR, STRB, LDRH and the like;
+    // - STREX, STLEX and the byte, halfword and doubleword forms with the status register the same as the data or the
+    //   base register (d == t, d == n);
+    // - a base update with the PC as base or with the base the same as a transferred register (wback && (n == 15 ||
+    //   n == t));
+    // - A32 LDRD and STRD with an odd first register (Rt<0> == 1) or the PC as second register (t2 == 15), and T32
+    //   LDRD with the two registers the same (t == t2) or either of them the PC;
+    // - BLX (register) with the PC (m == 15).
+    void mark_unpredictable_memory_forms(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
+    {
+        const auto explicit_registers = [&](const std::vector<RegisterAccess>& list) {
+            std::vector<RegisterRef> found;
+            for (const RegisterAccess& entry : list) {
+                if (!entry.implicit) {
+                    found.push_back(entry.reg);
+                }
+            }
+            return found;
+        };
+        const MemoryAccess* access = out.memory.empty() ? nullptr : &out.memory.front();
+        const bool base_is_pc = access != nullptr && access->base.valid() && is_pc(access->base);
+        const bool multiple = bare.starts_with("LDM") || bare.starts_with("sysLDM") || bare.starts_with("STM")
+            || bare.starts_with("sysSTM");
+        const bool structure = bare.size() > 3 && (bare.starts_with("VLD") || bare.starts_with("VST")) && bare[3] >= '1'
+            && bare[3] <= '4';
+        const bool neon_load = bare.starts_with("VLD") && structure;
+        const bool exclusive_load = bare.starts_with("LDREX") || bare.starts_with("LDAEX");
+        const bool exclusive_store = bare.starts_with("STREX") || bare.starts_with("STLEX");
+        const bool coprocessor_or_vfp_multiple = bare.starts_with("LDC") || bare.starts_with("STC")
+            || bare.starts_with("VLDM") || bare.starts_with("VSTM");
+
+        if ((multiple || structure || exclusive_load || exclusive_store) && base_is_pc) {
+            mark_unpredictable(out);
+        }
+        if (coprocessor_or_vfp_multiple && base_is_pc && access->writeback != Writeback::None) {
+            mark_unpredictable(out);
+        }
+        if (neon_load && base_is_pc && access->writeback != Writeback::None) {
+            // The access is kept but not described as complete.
+            for (MemoryAccess& each : out.memory) {
+                each.decomposed = false;
+            }
+        }
+        if (ctx.name.starts_with("t2LDM") || ctx.name.starts_with("t2sysLDM")) {
+            bool has_lr = false;
+            bool has_pc = false;
+            for (const RegisterRef& reg : explicit_registers(out.regs_written)) {
+                has_lr = has_lr || reg.name == "LR" || reg.name == "R14";
+                has_pc = has_pc || is_pc(reg);
+            }
+            if (has_lr && has_pc) {
+                mark_unpredictable(out);
+            }
+        }
+        if (exclusive_load) {
+            for (const RegisterRef& reg : explicit_registers(out.regs_written)) {
+                if (is_pc(reg)) {
+                    mark_unpredictable(out);
+                }
+            }
+        }
+        if (exclusive_store && ctx.is_reg(0)) {
+            // The status register is the first operand; the data register follows, then the base register.
+            const unsigned status = ctx.reg_id(0);
+            for (unsigned index = 1; index < ctx.inst.getNumOperands(); ++index) {
+                const llvm::MCOperandInfo* info = ctx.operand_info(index);
+                if (ctx.is_reg(index) && (info == nullptr || !info->isPredicate()) && ctx.reg_id(index) == status
+                    && status != 0) {
+                    mark_unpredictable(out);
+                    break;
+                }
+            }
+            if (is_pc(ctx.regs.get(status))) {
+                mark_unpredictable(out);
+            }
+        }
+        if (access != nullptr && access->index.valid() && is_pc(access->index)
+            && (bare.starts_with("LDR") || bare.starts_with("STR"))) {
+            mark_unpredictable(out);
+        }
+        if (access != nullptr && access->writeback != Writeback::None
+            && (bare.starts_with("LDR") || bare.starts_with("STR")) && access->base.valid()) {
+            const auto same = std::count_if(
+                out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
+                    return operand.kind == OperandKind::Register && operand.role.empty() && operand.reg == access->base;
+                });
+            if (base_is_pc || same >= 2) {
+                mark_unpredictable(out);
+            }
+        }
+        // The pre-indexed and post-indexed A32 STRD list the updated base register before the two transfer registers.
+        const unsigned skip = bare.starts_with("STRD") && (bare.ends_with("_PRE") || bare.ends_with("_POST")) ? 1 : 0;
+        if ((bare.starts_with("LDRD") || bare.starts_with("STRD")) && access != nullptr && ctx.is_reg(skip)
+            && ctx.is_reg(skip + 1)) {
+            const RegisterRef& first = ctx.regs.get(ctx.reg_id(skip));
+            const RegisterRef& second = ctx.regs.get(ctx.reg_id(skip + 1));
+            if (thumb) {
+                if (bare.starts_with("LDRD") && (first == second || is_pc(first) || is_pc(second))) {
+                    mark_unpredictable(out);
+                }
+            } else if ((core_register_number(first) & 1) == 1 || is_pc(second)) {
+                mark_unpredictable(out);
+            }
+        }
+        // BLX (register) with the PC as the register: in Thumb the predicate operands come first.
+        if (bare == "BLX" || bare == "BLXr" || bare == "tBLXr") {
+            for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+                const llvm::MCOperandInfo* info = ctx.operand_info(index);
+                if (ctx.is_reg(index) && (info == nullptr || !info->isPredicate()) && ctx.reg_id(index) != 0) {
+                    if (is_pc(ctx.regs.get(ctx.reg_id(index)))) {
+                        mark_unpredictable(out);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+} // namespace
+
+namespace {
     void decode_arm_memory(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb);
 }
 
@@ -778,18 +939,35 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
     }
 
     decode_arm_memory(ctx, out, bare, thumb);
-    // VLD3 and VLD4 with the PC as base register and a base update are UNPREDICTABLE (Arm ARM, VLD3 and VLD4, "if n ==
-    // 15
-    // ... then UNPREDICTABLE"). The access is kept but not described as complete.
-    if (bare.starts_with("VLD3") || bare.starts_with("VLD4")) {
-        for (MemoryAccess& access : out.memory) {
-            if (access.writeback != Writeback::None && access.base.valid() && access.base.name == "PC") {
-                access.decomposed = false;
-                out.unpredictable = true;
-                note_target_code(out, "unpredictable");
+    // An instruction with an optional flag-setting definition (the `cc_out` operand of `adc.w`) writes the CPSR only
+    // when that operand names it; with no register there the implicit CPSR definition of the opcode does not happen
+    // (Arm ARM, ADC: the flags change only with the S suffix).
+    for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+        const llvm::MCOperandInfo* info = ctx.operand_info(index);
+        if (info != nullptr && info->isOptionalDef() && ctx.reg_id(index) == 0) {
+            const unsigned status = ctx.regs.find("CPSR");
+            if (status != 0) {
+                remove_implicit_register(out.regs_written, status);
             }
         }
     }
+    // `bl`, `blx` and `svc` read no stack pointer (Arm ARM, BL, BLX (immediate), BLX (register), SVC): LLVM adds the
+    // use only to model the calling convention.
+    if (ctx.desc.isCall() || bare.starts_with("SVC") || bare.starts_with("tSVC")) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("SP"));
+    }
+    // These instructions set the sticky Q flag of the APSR on saturation or overflow (Arm ARM, QADD, QDADD, QDSUB,
+    // QSUB, SMLABB, SMLAD, SMLAWB, SMLSD, SMUAD, SSAT, SSAT16, USAT, USAT16).
+    if (name_in(bare,
+            { "QADD", "QSUB", "QDADD", "QDSUB", "SMLABB", "SMLABT", "SMLATB", "SMLATT", "SMLAWB", "SMLAWT", "SMLAD",
+                "SMLADX", "SMLSD", "SMLSDX", "SMUAD", "SMUADX", "SSAT", "SSAT16", "USAT", "USAT16" })) {
+        const unsigned status = ctx.regs.find("CPSR");
+        if (status != 0) {
+            add_register(out.regs_written, ctx.regs.get(status), true);
+            note_target_code(out, "q_flag");
+        }
+    }
+    mark_unpredictable_memory_forms(ctx, out, bare, thumb);
     decode_registers_and_values(ctx, out, bare, thumb);
     decode_special_forms(ctx, out, bare, thumb);
 

@@ -160,7 +160,8 @@ def test_x86_32_eiz_is_no_index_register():
     mem = access(insn)
     assert mem.base.asm_name == "esi" and not mem.index
     assert mem.segment.asm_name == "cs"
-    assert regs(insn.regs_read) == {"esi", "cs"}
+    # LEA computes the address and accesses no segment, so the override is ignored and cs is not read (Intel SDM, LEA).
+    assert regs(insn.regs_read) == {"esi"}
 
 
 def test_x86_32_stack_and_frame_loads():
@@ -2292,7 +2293,7 @@ def test_arm_vld3_and_vld4_with_the_pc_and_a_base_update_are_not_complete():
     assert not arm("0d0421f4").memory_incomplete and access(arm("0d0421f4")).width_bytes == 24
 
 
-def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_text():
+def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_role():
     # FCMOVcc ST(0), ST(i) and FADD ST(0), ST(i) write ST(0) and read ST(0) and ST(i); FST and FSTP ST(i) read ST(0) and write
     # ST(i) (Intel SDM, FCMOVcc, FADD, FST). When ST(i) is ST(0) the printer still writes `st` as the destination, so the
     # write of ST(0) is explicit; `fst st(0)` and `fstp st(0)` do not name the source, so their read of ST(0) is implicit.
@@ -2312,6 +2313,17 @@ def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_text(
     for code in ("ddd1", "ddd9"):
         insn = x87(code)
         assert _implicit(insn.regs_read, "st") == [True] and _implicit(insn.regs_written, "st(1)") == [False], code
+    # The flags come from the opcode and its operand, so an address-size or segment prefix, which the printer shows as
+    # `addr32` or `addr16` before the mnemonic and which does not change an x87 register form, leaves them alone.
+    for triple in ("x86_64-linux-gnu", "i686-linux-gnu"):
+        for prefix in ("67", "2e"):
+            for code in ("dac8", "dac0", "d8c0", "dcc0"):
+                insn = decode(triple, "", 0, prefix + code)[0]
+                assert _implicit(insn.regs_written, "st") == [False], (triple, prefix, code)
+            for code in ("ddd0", "ddd8"):
+                insn = decode(triple, "", 0, prefix + code)[0]
+                assert _implicit(insn.regs_read, "st") == [True], (triple, prefix, code)
+                assert _implicit(insn.regs_written, "st") == [False], (triple, prefix, code)
 
 
 def test_arm_multiplies_that_write_the_pc_are_unpredictable_and_no_return():
@@ -2325,8 +2337,8 @@ def test_arm_multiplies_that_write_the_pc_are_unpredictable_and_no_return():
     # A multiply with ordinary registers and the exception returns are not marked.
     assert not arm("9062a690").unpredictable
     assert not arm("04f05ee2").unpredictable and arm("04f05ee2").kind.name == "Return"
-    # The vld3 and vld4 forms with the PC as base and a base update carry the same marker.
-    assert arm("0d042ff4").unpredictable and not arm("0f042ff4").unpredictable
+    # The vld3 and vld4 forms with the PC as base carry the same marker, with or without a base update.
+    assert arm("0d042ff4").unpredictable and arm("0f042ff4").unpredictable and not arm("0f0421f4").unpredictable
 
 
 def test_x86_ud_register_forms_touch_no_memory():
@@ -2361,6 +2373,292 @@ def test_x86_ud_instructions_access_no_memory_even_with_a_memory_operand():
     assert [op.role for op in ud1.operands if op.role] == ["base", "scale", "index", "displacement", "segment"]
     assert "eax" not in regs(ud1.regs_read)
 
+
+def test_arm_unpredictable_load_store_classes():
+    # Arm ARM: LDM with n == 15, VLD1 to VLD4 with n == 15, LDREX with t == 15, a register offset m == 15, BLX (register) with
+    # m == 15, STREX with d == t, a base update with n == t, and T32 LDM with both LR and PC in the list are UNPREDICTABLE.
+    # Bytes: ldm pc, {r0, r1} (03009fe8); vld1.8 {d0}, [pc] (0f072ff4, Thumb 2ff90f07); vld2.16 lane [pc] (Thumb eff92f65);
+    # ldrex pc, [r0] (9fff90e1); ldr r0, [r1, pc] (0f0091e7); blx pc (3fff2fe1); strex r0, r0, [r1] (900f81e1); Thumb
+    # ldr.w r0, [r0], #4 (50f8040b); Thumb ldm.w r0, {lr, pc} (90e800c0).
+    for code in ("03009fe8", "0f072ff4", "9fff90e1", "0f0091e7", "3fff2fe1", "900f81e1"):
+        assert arm(code).unpredictable, code
+    for code in ("2ff90f07", "eff92f65", "50f8040b", "90e800c0"):
+        assert thumb(code).unpredictable, code
+    # Controls: ldm r0, {r1, r2}; ldr r0, [r1, r2]; strex r3, r0, [r1]; ldr r0, [r1], #4; blx r1; Thumb ldm.w r0, {r1, pc}.
+    for text in ("ldm r0, {r1, r2}", "ldr r0, [r1, r2]", "strex r3, r0, [r1]", "ldr r0, [r1], #4", "blx r1", "vld1.8 {d0}, [r1]"):
+        assert not arm(bytes_of(text)).unpredictable, text
+
+
+def test_arm_q_flag_and_cc_out_cpsr_writes():
+    # QADD, QDADD, SMLABB and SSAT set the sticky Q flag of the APSR (Arm ARM). ADC without the S suffix, in its 32-bit Thumb
+    # form, changes no flag (Arm ARM, ADC (register)); ADCS does. Bytes (Thumb): qadd r0, r1, r2 (82fa81f0); qdadd (82fa91f0);
+    # smlabb (11fb0230); adc.w r0, r1, r2 (41eb0200); adcs.w (51eb0200).
+    for code in ("82fa81f0", "82fa91f0", "11fb0230"):
+        assert "cpsr" in regs(thumb(code).regs_written), code
+    assert "cpsr" not in regs(thumb("41eb0200").regs_written)
+    assert "cpsr" in regs(thumb("51eb0200").regs_written)
+
+
+def test_aarch64_exclusive_store_status_register_overlap_is_unpredictable():
+    # STXR is CONSTRAINED UNPREDICTABLE when the status register is the data register or the base register (Arm ARM, STXR:
+    # "s == t || (s == n && n != 31)"). Bytes: stxr w0, x0, [x1] (207c00c8); stxr w1, x1, [x1] (217c01c8); stxr w3, x2, [x1]
+    # (227c03c8) is fine.
+    assert decode(A64, A64_FEATURES, 0x1000, "207c00c8")[0].unpredictable
+    assert decode(A64, A64_FEATURES, 0x1000, "217c01c8")[0].unpredictable
+    assert not decode(A64, A64_FEATURES, 0x1000, "227c03c8")[0].unpredictable
+
+
+def test_x86_popcnt_loop_rdtsc_leave_and_state_save_forms():
+    # POPCNT reads its source (Intel SDM, POPCNT). LOOP and JCXZ use the count register of the address size (RCX, ECX, CX): in
+    # 64-bit mode 67 e2 fe gives ecx and e2 fe gives rcx, in 32-bit mode 67 e2 fe gives cx; LOOP decrements it, LOOPE reads ZF.
+    # RDTSC writes EDX:EAX and clears the upper halves of RAX and RDX in 64-bit mode, RDTSCP also ECX. LEAVE reads RBP and
+    # writes RSP and RBP. FXSAVE, XSAVE and FNSAVE write memory and FXRSTOR, XRSTOR and FRSTOR read it; the areas are 512,
+    # 108 (94 with a 16-bit operand size) and, for FNSTENV, 28 (14) bytes.
+    (popcnt,) = decode("x86_64-linux-gnu", "", 0x1000, "f30fb800")
+    assert access(popcnt).direction.name == "Read" and not popcnt.may_store
+    (loop,) = decode("x86_64-linux-gnu", "", 0x1000, "67e2fe")
+    assert "ecx" in regs(loop.regs_read) and "ecx" in regs(loop.regs_written)
+    assert "rcx" in regs(decode("x86_64-linux-gnu", "", 0x1000, "e2fe")[0].regs_read)
+    assert "cx" in regs(decode("i386-linux-gnu", "", 0x1000, "67e2fe")[0].regs_read)
+    assert {"ecx", "flags"} <= regs(decode("i386-linux-gnu", "", 0x1000, "e1fe")[0].regs_read)
+    (rdtsc,) = decode("x86_64-linux-gnu", "", 0x1000, "0f31")
+    assert regs(rdtsc.regs_written) == {"eax", "edx"} and all(e.clears_upper for e in rdtsc.regs_written)
+    (rdtscp,) = decode("x86_64-linux-gnu", "", 0x1000, "0f01f9")
+    assert regs(rdtscp.regs_written) == {"eax", "edx", "ecx"}
+    (leave,) = decode("x86_64-linux-gnu", "", 0x1000, "c9")
+    assert regs(leave.regs_read) == {"rbp"} and regs(leave.regs_written) == {"rbp", "rsp"}
+    for code, direction, width in (("0fae00", "Write", 512), ("0fae08", "Read", 512), ("0fae20", "Write", 0),
+                                   ("0fae28", "Read", 0), ("dd30", "Write", 108), ("dd20", "Read", 108),
+                                   ("66dd30", "Write", 94), ("d930", "Write", 28), ("d920", "Read", 28),
+                                   ("66d930", "Write", 14), ("66d920", "Read", 14)):
+        (insn,) = decode("x86_64-linux-gnu", "", 0x1000, code)
+        assert (access(insn).direction.name, access(insn).width_bytes) == (direction, width), code
+
+
+def test_powerpc_bcctr_registers_and_invalid_form():
+    # BCCTR branches to the CTR and reads no LR; it never decrements CTR, and the form with BO_2 = 0 is invalid (Power ISA,
+    # Branch Conditional to Count Register). BCCTRL writes LR. Bytes (ppc64le): bcctr 12, 2 (2004824d); bcctrl 12, 2
+    # (2104824d); bcctr 8, 0 (2004004d). The SPR field is an operand of mfspr and mtspr only.
+    ppc = "powerpc64le-linux-gnu"
+    bcctr = decode(ppc, "", 0x1000, "2004824d")[0]
+    assert "lr" not in regs(bcctr.regs_read) and "ctr" in regs(bcctr.regs_read) and not bcctr.regs_written
+    bcctrl = decode(ppc, "", 0x1000, "2104824d")[0]
+    assert regs(bcctrl.regs_written) == {"lr"}
+    assert decode(ppc, "", 0x1000, "2004004d")[0].unpredictable and not bcctr.unpredictable
+    mfxer = decode(ppc, "", 0x1000, "a602617c")[0]
+    assert [(o.value, o.value_meaning) for o in mfxer.operands if o.has_value] == [(1, "special_purpose_register")]
+    assert not [o for o in decode(ppc, "", 0x1000, "a602687c")[0].operands if o.has_value]
+
+
+def test_mips_jump_region_and_32_bit_branch_targets():
+    # J and JAL replace the low 28 bits of the address of the delay slot, PC + 4 (MIPS32 Architecture, J): 00010008 (word
+    # 0x08000100) at 0x0ffffffc gives 0x10000400. On a 32-bit target a branch target wraps at 32 bits: 00800010 (b -131068)
+    # at 0x10000 gives 0x10004 - 0x20000 + 2**32 - 4 = 0xffff0004, and a 32-bit PowerPC branch likewise.
+    assert decode("mipsel-linux-gnu", "+mips32r2", 0x0FFFFFFC, "00010008")[0].branch_target == 0x10000400
+    assert decode("mipsel-linux-gnu", "+mips32r2", 0x1000, "00010008")[0].branch_target == 0x400
+    assert decode("mipsel-linux-gnu", "+mips32r2", 0x10000, "00800010")[0].branch_target == 0xFFFF0004
+    assert decode("powerpc-linux-gnu", "", 0x10000, "4bfffff0")[0].branch_target == 0xFFF0
+
+
+def test_riscv_jalr_from_x0_fp_state_and_cbo():
+    # JALR with rs1 = x0 jumps to imm & ~1, a fixed address (RISC-V Unprivileged ISA, JALR). FADD.S and FCVT.W.S with the
+    # rounding mode 7 (dynamic) read frm, and floating-point arithmetic accrues flags in fflags (F extension, Floating-Point
+    # Control and Status Register); FEQ.S reads no frm. Bytes: e7000000 (jalr zero), 67000000 (jr zero), e7008000 (jalr 8(zero)),
+    # 53f5c500 (fadd.s fa0, fa1, fa2), 537505c0 (fcvt.w.s a0, fa0), 53a5c5a0 (feq.s a0, fa1, fa2).
+    rv = "riscv64-linux-gnu"
+    feats = "+m,+a,+f,+d,+c"
+    call = decode(rv, feats, 0x1000, "e7000000")[0]
+    assert call.kind.name == "Call" and call.branch_target == 0
+    assert decode(rv, feats, 0x1000, "67000000")[0].kind.name == "Branch"
+    assert decode(rv, feats, 0x1000, "e7008000")[0].branch_target == 8
+    for code in ("53f5c500", "537505c0"):
+        insn = decode(rv, feats, 0x1000, code)[0]
+        assert "frm" in regs(insn.regs_read) and "fflags" in regs(insn.regs_written), code
+    feq = decode(rv, feats, 0x1000, "53a5c5a0")[0]
+    assert "frm" not in regs(feq.regs_read) and "fflags" in regs(feq.regs_written)
+
+
+def test_aarch64_fpsr_flags_and_smstart_flags():
+    # An exception-raising floating-point instruction accumulates flags in the FPSR (Arm ARM, FPSR), and SMSTART changes no
+    # condition flag (Arm ARM, SMSTART). Bytes: frintx d0, d1 (2040671e); smstart (7f4703d5); fmov d0, d1 (2040601e).
+    assert "fpsr" in regs(decode(A64, A64_FEATURES, 0, "2040671e")[0].regs_written)
+    assert not decode(A64, A64_FEATURES, 0, "7f4703d5")[0].regs_written
+    assert "fpsr" not in regs(decode(A64, A64_FEATURES, 0, "2040601e")[0].regs_written)
+
+
+def test_powerpc_conditional_branch_reads_follow_the_bo_field():
+    # Branch Conditional (Power ISA): CTR is decremented and tested only when BO bit 2 (0x04) is 0, the condition register
+    # bit is read only when BO bit 0 (0x10) is 0, and no floating-point rounding mode is read. bclr and bcctr use LR and
+    # CTR as the target. Bytes (ppc64le): bf 0, .+8 (08008040, BO 4); bclr 12, 2 (2000824d); bc 20, 0 (20008042, always);
+    # bclr 17, 0 (2000204e: BO 17 ignores CR and decrements CTR); bdnzt 1 (08000141, BO 8); bclr 0, 0 (2000004c).
+    ppc = "powerpc64le-linux-gnu"
+    bf = decode(ppc, "", 0x1000, "08008040")[0]
+    assert regs(bf.regs_read) == {"0"} and not bf.regs_written
+    bclr = decode(ppc, "", 0x1000, "2000824d")[0]
+    assert regs(bclr.regs_read) == {"2", "lr"} and not bclr.regs_written
+    always = decode(ppc, "", 0x1000, "20008042")[0]
+    assert not always.regs_read and not always.regs_written
+    ctr_only = decode(ppc, "", 0x1000, "2000204e")[0]
+    assert regs(ctr_only.regs_read) == {"ctr", "lr"} and regs(ctr_only.regs_written) == {"ctr"}
+    bdnzt = decode(ppc, "", 0x1000, "08000141")[0]
+    assert regs(bdnzt.regs_read) == {"1", "ctr"} and regs(bdnzt.regs_written) == {"ctr"}
+    both = decode(ppc, "", 0x1000, "2000004c")[0]
+    assert regs(both.regs_read) == {"0", "ctr", "lr"} and regs(both.regs_written) == {"ctr"}
+
+
+def test_aarch64_branches_read_no_stack_pointer_and_al_nv_read_no_flags():
+    # BL and BLR read no SP (Arm ARM, BL, BLR). A condition of AL or NV always passes (ConditionHolds, cond<3:1> == 111), so
+    # B.cond, BC.cond, CSINC and CCMN with it read no NZCV; CCMN still writes it. Bytes: bl (44d53894); blr x1 (20003fd6);
+    # b.al (4e000054); csinc w16, w13, w15, nv (b0f58f1a); ccmn x15, #4, #4, nv (e4f944ba); b.eq (00000054) is a control.
+    assert not regs(decode(A64, A64_FEATURES, 0x1000, "44d53894")[0].regs_read)
+    assert regs(decode(A64, A64_FEATURES, 0x1000, "20003fd6")[0].regs_read) == {"x1"}
+    assert not regs(decode(A64, A64_FEATURES, 0x1000, "4e000054")[0].regs_read)
+    assert "nzcv" not in regs(decode(A64, A64_FEATURES, 0x1000, "b0f58f1a")[0].regs_read)
+    ccmn = decode(A64, A64_FEATURES, 0x1000, "e4f944ba")[0]
+    assert "nzcv" not in regs(ccmn.regs_read) and "nzcv" in regs(ccmn.regs_written)
+    assert "nzcv" in regs(decode(A64, A64_FEATURES, 0x1000, "00000054")[0].regs_read)
+
+
+def test_aarch64_fpcr_fpsr_cover_every_encoding_and_saturation_sets_qc():
+    # Floating-point arithmetic, comparison and conversion read FPCR and set cumulative flags in FPSR in the scalar, vector
+    # and by-element encodings alike (Arm ARM, FPCR, FPSR). Advanced SIMD saturating integer instructions set FPSR.QC and
+    # read no FPCR; the SVE integer ones set no flag. Bytes: fmul s0, s1, s2 (2008221e); fmul v0.4s, v1.4s, v2.4s
+    # (20dc226e); fmul by element (2090a24f); fcmeq v0.4s, v1.4s, #0 (20d8a04e); sqdmulh v0.4s (20b4a24e); sqadd v0.4s
+    # (200ca24e); sqadd z0.s (2010a204); fmov s0, s1 (2040201e) raises no exception.
+    for code in ("2008221e", "20dc226e", "2090a24f", "20d8a04e"):
+        insn = decode(A64, A64_FEATURES, 0, code)[0]
+        assert "fpcr" in regs(insn.regs_read) and "fpsr" in regs(insn.regs_written), code
+    for code in ("20b4a24e", "200ca24e"):
+        insn = decode(A64, A64_FEATURES, 0, code)[0]
+        assert "fpcr" not in regs(insn.regs_read) and "fpsr" in regs(insn.regs_written), code
+    assert "fpsr" not in regs(decode(A64, A64_FEATURES, 0, "2010a204")[0].regs_written)
+    assert "fpsr" not in regs(decode(A64, A64_FEATURES, 0, "2040201e")[0].regs_written)
+
+
+def test_aarch64_vg_only_where_the_vector_length_is_used():
+    # RDVL, ADDVL and CNTD return values derived from the vector length, so vg stays; ADDSVL and ADDSPL use the streaming
+    # vector length and MOV Zd.D, #imm writes each element from a constant (Arm ARM). Bytes: rdvl x0, #1 (2050bf04); addsvl
+    # (bd5b3004); mov z5.d, #0x38000 (4588c305).
+    assert "vg" in regs(decode(A64, A64_FEATURES, 0, "2050bf04")[0].regs_read)
+    assert "vg" not in regs(decode(A64, A64_FEATURES, 0, "bd5b3004")[0].regs_read)
+    assert "vg" not in regs(decode(A64, A64_FEATURES, 0, "4588c305")[0].regs_read)
+
+
+def test_arm_calls_and_svc_read_no_stack_pointer():
+    # BL, BLX and SVC read no SP (Arm ARM); LLVM adds the use to model the calling convention. Bytes: blne (0200001b), svcne
+    # (0000001f), blx lr (3eff2fe1), Thumb blx lr (f047), Thumb bl (00f000f8).
+    for code in ("0200001b", "0000001f", "3eff2fe1"):
+        assert "sp" not in regs(arm(code).regs_read), code
+    for code in ("f047", "00f000f8"):
+        assert "sp" not in regs(thumb(code).regs_read), code
+
+def test_mips_fp_arithmetic_conversions_and_compares_write_fcsr():
+    # Floating-point arithmetic, conversions, truncations, roundings and compares can raise an IEEE exception and so set
+    # the Cause and Flags fields of FCSR (MIPS32 Architecture, Floating Point Exceptions of ADD.fmt, CVT.fmt, TRUNC.fmt,
+    # C.cond.fmt, CMP.cond.fmt); ABS, NEG, MOV and CLASS raise none. The conversions to integer round in a fixed direction
+    # and read no FCSR. Bytes (mipsel): add.s (00080246), cvt.s.d (20102046), trunc.w.s (0d080046), round.w.d (0c102046),
+    # c.eq.s (32000146), mov.s (06080046), abs.s (05080046); R6 cmp.eq.s (02088246), rint.s (1a080046), class.s (1b080046).
+    for code in ("00080246", "20102046", "0d080046", "0c102046", "32000146"):
+        assert "$31" in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, code)[0].regs_written}, code
+    trunc = decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, "0d080046")[0]
+    assert "$31" not in {e.reg.asm_name for e in trunc.regs_read}
+    assert "$31" in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, "00080246")[0].regs_read}
+    for code in ("06080046", "05080046"):
+        assert "$31" not in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r2,+fp64", 0, code)[0].regs_written}
+    for code in ("02088246", "1a080046"):
+        assert "$31" in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r6,+fp64", 0, code)[0].regs_written}
+    assert "$31" not in {e.reg.asm_name for e in decode("mipsel-linux-gnu", "+mips32r6,+fp64", 0, "1b080046")[0].regs_written}
+
+
+def test_riscv_prefetch_hints_access_no_memory():
+    # PREFETCH.I, PREFETCH.R and PREFETCH.W are hints that name an address and access no memory architecturally (Zicbop
+    # specification). Bytes: prefetch.i 0(a0) (13600500), prefetch.r 32(a0) (13601502), prefetch.w 64(a0) (13603504);
+    # cbo.clean 0(a0) (0f201500) stays a Write.
+    for code in ("13600500", "13601502", "13603504"):
+        assert access(decode("riscv64-linux-gnu", "+m,+a,+f,+d,+c,+zicbop", 0, code)[0]).direction.name == "None_", code
+    assert access(decode("riscv64-linux-gnu", "+m,+a,+f,+d,+c,+zicbom", 0, "0f201500")[0]).direction.name == "Write"
+
+def test_arm_literal_loads_are_not_unpredictable_and_base_update_forms_are():
+    # The literal forms (PC base, no base update) of LDR, LDRB, LDRH, LDRD, LDC, VLDR, VSTR and PLD are defined (Arm ARM,
+    # LDR (literal), VLDR, PLD (literal)). The UNPREDICTABLE rules are n == 15 for LDM, STM and the VLD1 to VLD4 and VST1
+    # to VST4 structures, n == 15 && wback for LDC, STC, VLDM and VSTM, and wback && n == 15 for LDR and STR. Bytes (A32):
+    # vldr d0, [pc, #4] (010b9fed), vldrpl (695bdf5d), vstr d0, [pc, #180] (2d0b8fed), ldr r0, [pc, #8] (08009fe5), ldrd r0,
+    # r1, [pc, #8] (d800cfe1), ldc p13, c3, [pc, #8] (023d9fed), pld [pc, #4] (04f0dff5); Thumb vldr d4, [pc, #4] (9fed014b).
+    # Marked: ldc with pc! (eb3d3fed), stm pc (62428f88), stmdb pc! (5d942fe9), vst3.8 [pc] (0f040ff4), vldmia pc! (020bbfec).
+    for code in ("010b9fed", "695bdf5d", "2d0b8fed", "08009fe5", "d800cfe1", "023d9fed", "04f0dff5", "020bb1ec", "023db1ed"):
+        assert not arm(code).unpredictable, code
+    assert not thumb("9fed014b").unpredictable
+    for code in ("eb3d3fed", "62428f88", "5d942fe9", "0f040ff4", "020bbfec"):
+        assert arm(code).unpredictable, code
+
+
+def test_arm_strd_and_ldrd_unpredictable_rules():
+    # A32 LDRD and STRD are UNPREDICTABLE with an odd first register or the PC as second register, not for a PC base
+    # without a base update (Arm ARM, STRD (register)); T32 LDRD is UNPREDICTABLE with t == t2 (Arm ARM, LDRD (immediate)).
+    # Bytes: strdeq r12, sp, [pc, -r12] (fcc00f01) is allowed; strd r0, r1, [r3, r2] (f20083e1) is allowed; Thumb ldrd r6, r6,
+    # [r4], #28 (f4e80766) is marked; Thumb ldrd r6, r7, [r4], #28 (f4e86776) is the control.
+    assert not arm("fcc00f01").unpredictable and not arm("f20083e1").unpredictable
+    assert thumb("f4e80766").unpredictable and not thumb("f4e86776").unpredictable
+
+
+def test_arm_svc_reads_no_stack_pointer_byte():
+    # SVC reads no SP (Arm ARM, SVC); 000000ef is svc #0.
+    assert "sp" not in regs(arm("000000ef").regs_read)
+
+def test_arm_strd_base_update_forms_and_blx_pc_in_thumb():
+    # A32 STRD (immediate) is UNPREDICTABLE only for an odd Rt, t2 == 15 or wback with n in {15, t, t2} (Arm ARM, STRD
+    # (immediate)), so a base update with a base that differs from the transfer registers is allowed. Bytes: strdeq r2, r3,
+    # [r9, #-178]! (f22b6901), strdvs r10, r11, [r5, #-157]! (fda96561), strdeq r6, r7, [r3], #-162 (f26a4300). BLX (register)
+    # with m == 15 is UNPREDICTABLE in T32 as in A32 (Arm ARM, BLX (register)): Thumb blx pc (f847) and ARM blx pc
+    # (3fff2fe1) are marked; blx lr (3eff2fe1), Thumb blx r8 (4047) are allowed, and Thumb bx pc (7847) is allowed.
+    for code in ("f22b6901", "fda96561", "f26a4300"):
+        assert not arm(code).unpredictable, code
+    assert thumb("f847").unpredictable and arm("3fff2fe1").unpredictable
+    assert not arm("3eff2fe1").unpredictable and not thumb("4047").unpredictable and not thumb("7847").unpredictable
+
+def test_x86_mxcsr_cache_hint_and_arpl_directions():
+    # LDMXCSR loads four bytes and STMXCSR stores four (Intel SDM, LDMXCSR, STMXCSR). CLFLUSH, CLFLUSHOPT, CLWB and the
+    # PREFETCH instructions name a cache line and move no data (Intel SDM), so their direction is None. ARPL with a memory
+    # destination reads and may write it (Intel SDM, ARPL), in 32-bit mode; in 64-bit mode 63 08 is movsxd, a read.
+    # Bytes: ldmxcsr [rax] (0fae10), vldmxcsr (c5f8ae10), stmxcsr (0fae18), vstmxcsr (c5f8ae18), clflush [rdi] (0fae3f),
+    # clflushopt (660fae3f), clwb (660fae37), prefetcht0 [rax] (0f1808), arpl [eax], cx (6308, i386).
+    for code in ("0fae10", "c5f8ae10"):
+        assert (access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).direction.name,
+                access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).width_bytes) == ("Read", 4), code
+    for code in ("0fae18", "c5f8ae18"):
+        assert (access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).direction.name,
+                access(decode("x86_64-linux-gnu", "+avx", 0x1000, code)[0]).width_bytes) == ("Write", 4), code
+    for code in ("0fae3f", "660fae3f", "660fae37", "0f1808"):
+        insn = decode("x86_64-linux-gnu", "+clflushopt,+clwb", 0x1000, code)[0]
+        assert access(insn).direction.name == "None_" and not insn.may_load and not insn.may_store, code
+        assert regs(insn.regs_read) == {"rdi"} or regs(insn.regs_read) == {"rax"}
+    assert access(decode("i386-linux-gnu", "", 0x1000, "6308")[0]).direction.name == "ReadWrite"
+    assert access(decode("x86_64-linux-gnu", "", 0x1000, "6308")[0]).direction.name == "Read"
+
+
+def test_x86_address_size_override_clears_upper_and_ignores_rex():
+    # A write of a 32-bit register in 64-bit mode clears bits 63:32 (Intel SDM Vol. 1, 3.4.1.1), so the ESI, EDI and ECX
+    # writes of a string instruction or a loop under the 0x67 prefix clear their upper halves. A REX prefix does not change
+    # the address size, and REX before a legacy prefix is ignored (Intel SDM Vol. 2, 2.2.1): 48 67 e1 b2 uses ECX. Bytes:
+    # addr32 movsb (67a4), rep movsb (f367a4), stosb (67aa), lodsb (67ac), scasb (67ae), insb (676c), loop (67e2fe), loope
+    # (67e1fe), loopne (67e0fe), 66 67 loop (6667e2fe), loope with REX.W (4867e1b2).
+    for code in ("67a4", "f367a4", "67aa", "67ac", "67ae", "676c", "67e2fe", "67e1fe", "67e0fe", "6667e2fe", "4867e1b2"):
+        insn = decode("x86_64-linux-gnu", "", 0x1000, code)[0]
+        implicit = [e for e in insn.regs_written if e.implicit and e.reg.asm_name in ("esi", "edi", "ecx")]
+        assert implicit and all(e.clears_upper for e in implicit), code
+    assert "ecx" in regs(decode("x86_64-linux-gnu", "", 0x1000, "4867e1b2")[0].regs_written)
+    assert "rcx" in regs(decode("x86_64-linux-gnu", "", 0x1000, "48e1b2")[0].regs_written)
+
+
+def test_x86_ud1_register_form_and_byte_multiply():
+    # UD1 evaluates no operand (Intel SDM, UD), so neither the register nor the memory form lists a register. The byte MUL
+    # and IMUL write AX (AX <- AL * r/m8, Intel SDM, MUL, IMUL); AL is part of AX and is not listed as a second write.
+    # Bytes: ud1 ecx, eax (0fb9c8); mul byte ptr [r8] (41f620); mul ah (f6e4); imul byte ptr [rcx] (f629).
+    insn = decode("x86_64-linux-gnu", "", 0x1000, "0fb9c8")[0]
+    assert not insn.regs_read and not insn.regs_written and len(insn.operands) >= 2
+    for code in ("41f620", "f6e4", "f629"):
+        written = regs(decode("x86_64-linux-gnu", "", 0x1000, code)[0].regs_written)
+        assert "ax" in written and "al" not in written, code
 
 if __name__ == "__main__":
     failures = 0

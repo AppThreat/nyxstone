@@ -361,6 +361,10 @@ StructuredInstruction StructuredBuilder::build(
     if (analysis != nullptr && (out.is_branch || out.is_call)
         && analysis->evaluateBranch(inst, address, out.size, target)) {
         out.has_branch_target = true;
+        // The program counter of a 32-bit target has 32 bits: a branch target that goes below zero or past 2^32 wraps.
+        if (m_triple.isArch32Bit()) {
+            target &= 0xffffffffULL;
+        }
         out.branch_target = target;
     }
 
