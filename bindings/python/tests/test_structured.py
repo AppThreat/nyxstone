@@ -1071,6 +1071,39 @@ def test_x86_pusha_and_popa_move_eight_registers_through_esp():
     assert {"ax", "cx", "dx", "bx", "bp", "si", "di"} <= regs(popaw.regs_written)
 
 
+def test_ppc_absolute_branches_are_direct_with_the_absolute_target():
+    # Power ISA 3.1, Book I, 2.4.1 Branch Instructions: with AA = 1 the target is EXTS(LI || 0b00) (b, bl) or
+    # EXTS(BD || 0b00) (bc), an absolute address. Bytes: ba 0x100, bla 0x100 and bta 2, 0x100 (bca 12, 2, 0x100) at
+    # 0x10000, little endian; the target does not depend on the address.
+    (ba,) = decode("powerpc64le-linux-gnu", "", 0x10000, "02010048")
+    assert ba.kind == InstructionKind.Branch
+    assert ba.has_branch_target and ba.branch_target == 0x100
+    assert not ba.is_indirect_branch
+    (bla,) = decode("powerpc64le-linux-gnu", "", 0x10000, "03010048")
+    assert bla.kind == InstructionKind.Call
+    assert bla.branch_target == 0x100
+    (bta,) = decode("powerpc64le-linux-gnu", "", 0x10000, "02018241")
+    assert bta.kind == InstructionKind.ConditionalBranch
+    assert bta.branch_target == 0x100
+    # LI = -1 gives the address -4, which is 0xfffffffc in 32-bit mode.
+    (low,) = decode("powerpc64le-linux-gnu", "", 0x10000, "feffff4b")
+    assert low.branch_target == 0xFFFFFFFFFFFFFFFC
+    (low32,) = decode("powerpcle-linux-gnu", "", 0x10000, "feffff4b")
+    assert low32.branch_target == 0xFFFFFFFC
+    # The relative form still resolves against the address: bl .+256.
+    (bl,) = decode("powerpc64le-linux-gnu", "", 0x10000, "01010048")
+    assert bl.branch_target == 0x10100
+
+
+def test_ppc_vsx_scalar_integer_indexed_accesses_are_decomposed():
+    # Power ISA 3.1, Book I, 7.6.1.1: lxsiwzx and lxsiwax load a word (4 bytes) from RA|0 + RB, and stxsiwx stores
+    # one. Bytes: lxsiwzx 3, 4, 5; lxsiwax 3, 4, 5; stxsiwx 3, 4, 5 (xo 12, 76, 140 of primary opcode 31).
+    for hex_bytes, direction in (("1828647c", "Read"), ("9828647c", "Read"), ("1829647c", "Write")):
+        (insn,) = decode("powerpc64le-linux-gnu", "", 0x1000, hex_bytes)
+        assert insn.memory_incomplete is False, insn.assembly
+        assert shape(access(insn)) == (direction, "r4", "r5", 1, 0, 4, "None_"), insn.assembly
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
