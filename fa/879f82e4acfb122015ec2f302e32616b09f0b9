@@ -1,0 +1,21 @@
+src/StructuredRISCV.cpp
+  s_d0f1d1015fe797::t_69874235b9e3ce 134-135,156-157
+  s_d0f1d1015fe797::t_0cf725f86a260b 136-149
+  s_d0f1d1015fe797::t_9781ba966e75be 150-155,158-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa879f82e4acfb122015ec2f302e32616b09f0b9",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
