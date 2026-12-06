@@ -953,6 +953,124 @@ def test_mips_indexed_double_loads_and_stores_are_decomposed():
     assert shape(access(sdxc1)) == ("Write", "$6", "$5", 1, 0, 8, "None_")
 
 
+def test_x86_far_call_pushes_the_return_address_and_writes_sp():
+    # Intel SDM, CALL, far call through m16:32: the offset and the selector are read from memory (6 bytes with a
+    # 32-bit operand), and CS and EIP are pushed, 4 bytes each. The call changes ESP. Bytes `ff 5c 74 5a`: modrm /3.
+    (call,) = decode("i386-linux-gnu", "", 0x1000, "ff5c745a")
+    assert call.opcode_name == "FARCALL32m"
+    assert shape(access(call, 0)) == ("Read", "esp", "esi", 2, 90, 6, "None_")
+    assert shape(access(call, 1)) == ("Write", "esp", None, 1, -8, 8, "None_")
+    assert "esp" in regs(call.regs_written)
+    (call64,) = decode("x86_64-linux-gnu", "", 0x1000, "ff5c745a")
+    assert shape(access(call64, 1)) == ("Write", "rsp", None, 1, -8, 8, "None_")
+    assert regs(call64.regs_written) == {"rsp"}
+    assert "esp" not in regs(call64.regs_read)
+
+
+def test_x86_near_indirect_call_through_sp_has_the_pushed_slot():
+    # Intel SDM, CALL, near indirect: the target is read from r/m, the return address is pushed (8 bytes in 64-bit
+    # mode, 4 in 32-bit mode) and RSP/ESP is written. Bytes: call qword ptr [rsp + 2*rsi + 90] (ff /2) and
+    # call dword ptr [esp].
+    (call,) = decode("x86_64-linux-gnu", "", 0x1000, "ff54745a")
+    assert shape(access(call, 0)) == ("Read", "rsp", "rsi", 2, 90, 8, "None_")
+    assert shape(access(call, 1)) == ("Write", "rsp", None, 1, -8, 8, "None_")
+    assert "rsp" in regs(call.regs_written)
+    (call32,) = decode("i386-linux-gnu", "", 0x1000, "ff1424")
+    assert shape(access(call32, 1)) == ("Write", "esp", None, 1, -4, 4, "None_")
+    assert "esp" in regs(call32.regs_written)
+
+
+def test_x86_call_rel16_wraps_the_target_at_16_bits():
+    # Intel SDM, CALL, near relative with a 16-bit operand: IP <- (IP + rel16) AND 0xFFFF. Bytes `66 e8 00 00` at
+    # 0x10000: the next instruction is 0x10004, and the target is 0x0004. The return slot is 2 bytes.
+    (call,) = decode("i386-linux-gnu", "", 0x10000, "66e80000")
+    assert call.has_branch_target and call.branch_target == 0x4
+    assert call.operands[0].target == 0x4
+    assert shape(access(call)) == ("Write", "esp", None, 1, -2, 2, "None_")
+    # JMP rel16 (66 e9 fc ff = -4) at 0x10000 goes to (0x10004 - 4) AND 0xFFFF = 0.
+    (jmp,) = decode("i386-linux-gnu", "", 0x10000, "66e9fcff")
+    assert jmp.branch_target == 0x0
+    # The 32-bit form keeps all bits.
+    (near,) = decode("i386-linux-gnu", "", 0x10000, "e800000000")
+    assert near.branch_target == 0x10005
+
+
+def test_x86_bound_reads_both_bounds():
+    # Intel SDM, BOUND: the lower and the upper bound are read, one operand-size word each: 8 bytes, 4 with the 0x66
+    # prefix. Bytes: bound eax, [edi + 10] and bound ax, [edi + 10].
+    (bound,) = decode("i386-linux-gnu", "", 0x1000, "62470a")
+    assert shape(access(bound)) == ("Read", "edi", None, 1, 10, 8, "None_")
+    (bound16,) = decode("i386-linux-gnu", "", 0x1000, "6662470a")
+    assert shape(access(bound16)) == ("Read", "edi", None, 1, 10, 4, "None_")
+
+
+def test_x87_compares_read_st0_and_write_no_stack_register():
+    # Intel SDM: FCOM, FCOMP, FUCOM, FUCOMP compare ST(0) with the operand, FCOMPP and FUCOMPP compare ST(0) with
+    # ST(1), FTST compares ST(0) with 0.0 and FXAM examines ST(0). The condition codes go to the status word.
+    # Bytes: fcom st(1), fcomp st(1), fucom st(1), fcompp, fucompp, ftst, fxam.
+    for hex_bytes in ("d8d1", "d8d9", "dde1", "dde9"):
+        (compare,) = decode("i386-linux-gnu", "", 0x1000, hex_bytes)
+        assert {"st", "st(1)"} <= regs(compare.regs_read), compare.assembly
+        assert "st" not in regs(compare.regs_written), compare.assembly
+        assert "st(1)" not in regs(compare.regs_written), compare.assembly
+    for hex_bytes in ("ded9", "dae9"):
+        (compare,) = decode("i386-linux-gnu", "", 0x1000, hex_bytes)
+        assert {"st", "st(1)"} <= regs(compare.regs_read), compare.assembly
+    for hex_bytes in ("d9e4", "d9e5"):
+        (test,) = decode("i386-linux-gnu", "", 0x1000, hex_bytes)
+        assert "st" in regs(test.regs_read), test.assembly
+        assert "st" not in regs(test.regs_written), test.assembly
+    # The memory forms read ST(0) as well (fcom dword ptr [eax]).
+    (fcom,) = decode("i386-linux-gnu", "", 0x1000, "d810")
+    assert "st" in regs(fcom.regs_read)
+
+
+def test_x86_emms_writes_no_register_value():
+    # Intel SDM, EMMS: sets the x87 tag word to empty; the MMX and x87 data registers keep their values.
+    (emms,) = decode("x86_64-linux-gnu", "", 0x1000, "0f77")
+    assert regs(emms.regs_written) == set()
+
+
+def test_x86_xlatb_is_a_one_byte_read_through_rbx_and_al():
+    # Intel SDM, XLAT: AL <- [seg:(E)BX + ZeroExtend(AL)], one byte; the base is RBX in 64-bit mode, EBX in 32-bit
+    # mode, BX with the address-size prefix in 32-bit mode, and EBX with it in 64-bit mode. A segment override
+    # replaces DS.
+    cases = (
+        ("x86_64-linux-gnu", "d7", "rbx"),
+        ("x86_64-linux-gnu", "67d7", "ebx"),
+        ("i386-linux-gnu", "d7", "ebx"),
+        ("i386-linux-gnu", "67d7", "bx"),
+    )
+    for triple, hex_bytes, base in cases:
+        (xlat,) = decode(triple, "", 0x1000, hex_bytes)
+        assert xlat.memory_incomplete is False, hex_bytes
+        mem = access(xlat)
+        assert (mem.direction.name, mem.base.asm_name, mem.index.asm_name) == ("Read", base, "al"), hex_bytes
+        assert (mem.scale, mem.displacement, mem.width_bytes, mem.index_extend) == (1, 0, 1, "uxtb"), hex_bytes
+        assert mem.implicit and not mem.segment
+        assert base in regs(xlat.regs_read)
+        assert regs(xlat.regs_written) == {"al"}
+    (fs,) = decode("x86_64-linux-gnu", "", 0x1000, "64d7")
+    assert access(fs).segment.asm_name == "fs"
+
+
+def test_x86_pusha_and_popa_move_eight_registers_through_esp():
+    # Intel SDM, PUSHA and POPA: eight registers are stored below ESP or loaded from it, 32 bytes with 32-bit
+    # registers, 16 bytes with 16-bit ones (0x66 prefix). The stack pointer is ESP in 32-bit code in both cases.
+    (pusha,) = decode("i386-linux-gnu", "", 0x1000, "60")
+    assert pusha.memory_incomplete is False
+    assert shape(access(pusha)) == ("Write", "esp", None, 1, -32, 32, "None_")
+    (popa,) = decode("i386-linux-gnu", "", 0x1000, "61")
+    assert shape(access(popa)) == ("Read", "esp", None, 1, 0, 32, "None_")
+    (pushaw,) = decode("i386-linux-gnu", "", 0x1000, "6660")
+    assert shape(access(pushaw)) == ("Write", "esp", None, 1, -16, 16, "None_")
+    assert {"ax", "cx", "dx", "bx", "bp", "si", "di"} <= regs(pushaw.regs_read)
+    assert "eax" not in regs(pushaw.regs_read)
+    (popaw,) = decode("i386-linux-gnu", "", 0x1000, "6661")
+    assert shape(access(popaw)) == ("Read", "esp", None, 1, 0, 16, "None_")
+    assert {"ax", "cx", "dx", "bx", "bp", "si", "di"} <= regs(popaw.regs_written)
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
