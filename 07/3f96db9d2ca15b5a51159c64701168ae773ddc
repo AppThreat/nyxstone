@@ -1,0 +1,20 @@
+src/StructuredAArch64.cpp
+  s_d0f1d1015fe797::t_c157a1ea076819 24-38,42-57,59,1183-1184,1192-1193
+  s_d0f1d1015fe797::t_b2943c138eac7d 23,39-41,58,60-61,1178-1182,1185-1191,1194-1201,1203-1206,1209-1212,1215-1223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "073f96db9d2ca15b5a51159c64701168ae773ddc",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
