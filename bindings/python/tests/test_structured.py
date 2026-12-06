@@ -2329,6 +2329,26 @@ def test_arm_multiplies_that_write_the_pc_are_unpredictable_and_no_return():
     assert arm("0d042ff4").unpredictable and not arm("0f042ff4").unpredictable
 
 
+def test_x86_ud_register_forms_touch_no_memory():
+    # UD0 and UD1 raise #UD whatever their operands (Intel SDM, UD). The register form `ud1 esp, ecx` has no memory
+    # operand and is a trap with no incomplete memory access; the memory form keeps its operand. Bytes: 0f b9 e1, 0f b9 08.
+    for triple in ("i386-linux-gnu", "x86_64-linux-gnu"):
+        (reg,) = decode(triple, "", 0x1000, "0fb9e1")
+        assert reg.kind.name == "Trap" and not reg.memory_incomplete and not reg.memory and not reg.may_load
+        (mem,) = decode(triple, "", 0x1000, "0fb908")
+        assert mem.kind.name == "Trap" and not mem.memory_incomplete and len(mem.memory) == 1
+
+
+def test_arm_neon_lists_past_d31_are_unpredictable():
+    # VTBL and VTBX are UNPREDICTABLE when n + length > 32, and VLD1 to VLD4 and VST1 to VST4 when d + regs > 32 (Arm ARM).
+    # Bytes: vtbl.8 d25, {d31, ...}, d21 in Thumb (ffffa59b, a table of four registers from d31); in ARM state vld1.8 with
+    # four registers from d30 (0fe261f4) against the valid list from d26 (0fa261f4).
+    vtbl = thumb("ffffa59b")
+    assert vtbl.unpredictable and "unpredictable" in vtbl.target_code
+    assert arm("0fe261f4").unpredictable
+    assert not arm("0fa261f4").unpredictable
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

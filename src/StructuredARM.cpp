@@ -275,6 +275,15 @@ namespace {
             return;
         }
         set_operand_role(out, operand, "register_list", out.operands[operand].memory_index);
+        // A list that runs past d31 is UNPREDICTABLE (Arm ARM, VLD1 to VLD4, VST1 to VST4, VTBL and VTBX: "d + regs >
+        // 32", "n + length > 32"); the registers beyond d31 do not exist.
+        const llvm::StringRef first_name = ctx.regs.info().getName(ctx.reg_id(operand));
+        unsigned first_number = 0;
+        if (first_name.starts_with("D") && !first_name.drop_front(1).getAsInteger(10, first_number)
+            && first_number + count > 32) {
+            out.unpredictable = true;
+            note_target_code(out, "unpredictable");
+        }
         for (unsigned index = 1; index < count; ++index) {
             const unsigned next = d_register_after(ctx, ctx.reg_id(operand), index);
             if (next != 0) {
@@ -683,7 +692,11 @@ namespace {
         // The table lookups with three or four table registers name only the first of them.
         if (bare.starts_with("VTBL") || bare.starts_with("VTBX")) {
             const bool lookup = bare.starts_with("VTBL");
-            const unsigned registers = bare.ends_with("3") ? 3 : bare.ends_with("4") ? 4 : 0;
+            const unsigned registers = bare.ends_with("1") ? 1
+                : bare.ends_with("2")                      ? 2
+                : bare.ends_with("3")                      ? 3
+                : bare.ends_with("4")                      ? 4
+                                                           : 0;
             const unsigned list = ctx.desc.getNumDefs() + (lookup ? 0 : 1);
             if (registers != 0) {
                 expand_d_list(ctx, out, list, registers, false);

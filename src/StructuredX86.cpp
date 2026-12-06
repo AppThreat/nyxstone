@@ -283,6 +283,12 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
             note_target_code(out, "flag:trap");
         }
         out.is_trap = true;
+        // The register form of `ud0` and `ud1` (`ud1 esp, ecx`) has no memory operand. LLVM flags the opcodes as loads
+        // for the memory form, which raises #UD all the same (Intel SDM, UD).
+        if (((name.starts_with("UD0") || name.starts_with("UD1")) && name.ends_with("r")) || name == "UD2") {
+            out.may_load = false;
+            out.memory_incomplete = false;
+        }
     }
     if (name_in(name, { "SYSCALL", "SYSENTER" }) || (name == "INT" && ctx.is_imm(0) && ctx.imm(0) == 0x80)) {
         out.is_syscall = true;

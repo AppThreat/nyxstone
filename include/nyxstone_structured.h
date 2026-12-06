@@ -282,7 +282,8 @@ struct StructuredInstruction {
     /// PC as base register and a base update), whose behaviour is not defined.
     bool memory_incomplete = false;
     /// The encoding is UNPREDICTABLE in the architecture manual, and `target_code` has `unpredictable`. Set for ARM
-    /// `vld3` and `vld4` with the PC as base register and a base update, and for ARM multiplies that write the PC. What
+    /// `vld3` and `vld4` with the PC as base register and a base update, for ARM multiplies that write the PC, and for
+    /// NEON register lists that run past d31 (`vtbl`, `vtbx`, `vld1` to `vld4`, `vst1` to `vst4`). What
     /// the instruction does is not defined, so its other fields describe only what the encoding says.
     bool unpredictable = false;
 
