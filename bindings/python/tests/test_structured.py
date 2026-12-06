@@ -2660,6 +2660,41 @@ def test_x86_ud1_register_form_and_byte_multiply():
         written = regs(decode("x86_64-linux-gnu", "", 0x1000, code)[0].regs_written)
         assert "ax" in written and "al" not in written, code
 
+def test_riscv_exact_integer_to_double_conversions_write_no_fflags():
+    # FCVT.D.W and FCVT.D.WU are exact, so they raise no flag and the rounding mode does not matter (RISC-V Unprivileged
+    # ISA, D extension, FCVT.D.W). FCVT.D.S can raise NV for a signalling NaN, FCVT.S.W is inexact for large values and
+    # FCVT.D.L is inexact beyond 53 bits, so those keep fflags. Bytes: fcvt.d.w fa0, a0 (530505d2); fcvt.d.wu (530515d2);
+    # fcvt.d.w with rtz (531505d2); fcvt.d.s fa0, fa1 (53850542); fcvt.s.w fa0, a0 (537505d0); fcvt.d.l fa0, a0 (537525d2).
+    rv, feats = "riscv64-linux-gnu", "+m,+a,+f,+d,+c"
+    for code in ("530505d2", "530515d2", "531505d2"):
+        insn = decode(rv, feats, 0x1000, code)[0]
+        assert "fflags" not in regs(insn.regs_written) and "frm" not in regs(insn.regs_read), code
+    for code in ("53850542", "537505d0", "537525d2"):
+        assert "fflags" in regs(decode(rv, feats, 0x1000, code)[0].regs_written), code
+
+def test_aarch64_writeback_base_that_is_also_transferred_is_unpredictable():
+    # A pre-indexed or post-indexed store or load whose base is also the transferred register is CONSTRAINED UNPREDICTABLE
+    # (Arm ARM, STR (immediate): wback && n == t && n != 31, Unpredictable_WBOVERLAPST; LDR (immediate),
+    # Unpredictable_WBOVERLAPLD). SP as the base is excluded and a floating-point register cannot overlap an X register.
+    # Bytes: str w25, [x25, #-44]! (394f1db8); strb w28, [x28], #-46 (9c271d38); ldrsw x1, [x1], #4 (214480b8); controls:
+    # str x1, [sp, #8]! (e18f00f8), str d1, [x1, #8]! (218c00fc), ldr x1, [x2, #8]! (418c40f8), stp x1, x2, [x3, #16]!
+    # (610881a9). LLVM does not decode the pair and load forms with the overlap.
+    for code in ("394f1db8", "9c271d38", "214480b8"):
+        assert decode(A64, A64_FEATURES, 0x1000, code)[0].unpredictable, code
+    for code in ("e18f00f8", "218c00fc", "418c40f8", "610881a9"):
+        assert not decode(A64, A64_FEATURES, 0x1000, code)[0].unpredictable, code
+
+def test_x86_rex_w_overrides_the_operand_size_prefix_for_state_images():
+    # REX.W selects a 64-bit operand size and overrides 0x66, so the FNSAVE image is 108 bytes and the FNSTENV image 28
+    # (Intel SDM Vol. 2, 2.2.1.2); with 0x66 alone they are 94 and 14. A REX prefix followed by a legacy prefix is ignored,
+    # so 48 66 keeps the 16-bit size. REX2.W (bit 3 of the byte after 0xD5) acts the same way. Bytes: fnsave [rcx] with
+    # 66 (66dd31), 66 48 (6648dd31), 48 66 (4866dd31), fnstenv with 66 (66d931) and 66 48 (6648d931), and 66 d5 08 (REX2.W) /
+    # 66 d5 00 (dd31).
+    def width(features, code):
+        return access(decode("x86_64-linux-gnu", features, 0x1000, code)[0]).width_bytes
+    assert [width("", c) for c in ("66dd31", "6648dd31", "4866dd31", "66d931", "6648d931")] == [94, 108, 94, 14, 28]
+    assert width("+egpr,+ndd", "66d508dd31") == 108 and width("+egpr,+ndd", "66d500dd31") == 94
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

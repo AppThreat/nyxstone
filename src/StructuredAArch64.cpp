@@ -1154,6 +1154,30 @@ void decode_aarch64(Context& ctx, StructuredInstruction& out)
         }
     }
 
+    // A pre-indexed or post-indexed load or store whose base register is also a transferred register is CONSTRAINED
+    // UNPREDICTABLE (Arm ARM, STR (immediate): "wback && n == t && n != 31", Unpredictable_WBOVERLAPST; LDR
+    // (immediate), Unpredictable_WBOVERLAPLD; LDP and STP: n == t || n == t2; the writeback forms of the byte, halfword
+    // and signed loads and of STLR and LDAPR follow the same rule). SP as the base is excluded. The SIMD and
+    // floating-point forms transfer registers of another kind than the base, so they cannot overlap.
+    if ((name.ends_with("pre") || name.ends_with("post"))
+        && (name.starts_with("STR") || name.starts_with("LDR") || name.starts_with("STP") || name.starts_with("LDP")
+            || name.starts_with("STLR") || name.starts_with("LDAPR"))
+        && count >= 4 && ctx.is_reg(count - 2) && ctx.is_imm(count - 1)) {
+        const RegisterRef& base_register = ctx.regs.get(ctx.reg_id(count - 2));
+        const bool stack_pointer = base_register.name == "SP" || base_register.name == "WSP";
+        for (unsigned index = 1; index + 2 < count && !stack_pointer; ++index) {
+            if (!ctx.is_reg(index)) {
+                continue;
+            }
+            const RegisterRef& data = ctx.regs.get(ctx.reg_id(index));
+            const bool general = !data.family.empty() && (data.name[0] == 'X' || data.name[0] == 'W');
+            if (general && data.family == base_register.family && !is_zero_register(ctx, ctx.reg_id(index))) {
+                out.unpredictable = true;
+                note_target_code(out, "unpredictable");
+            }
+        }
+    }
+
     decode_operand_values(ctx, out);
 
     // `sysl` reads a system operation into Xt, which LLVM lists as a use. `mrs` of NZCV reads the flags and `msr` to

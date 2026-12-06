@@ -205,14 +205,31 @@ namespace {
             return false;
         }
         const bool mode16 = ctx.triple.getEnvironment() == llvm::Triple::CODE16 || ctx.sti.checkFeatures("+16bit-mode");
+        const bool mode64 = ctx.triple.getArch() == llvm::Triple::x86_64;
         bool prefix = false;
-        for (const uint8_t byte : out.bytes) {
+        // REX.W, or REX2.W (bit 3 of the byte after 0xD5), selects a 64-bit operand size and overrides 0x66, but only
+        // when it is the last prefix: a REX prefix followed by a legacy prefix is ignored (Intel SDM Vol. 2, 2.2.1.2).
+        bool wide = false;
+        for (size_t index = 0; index < out.bytes.size(); ++index) {
+            const uint8_t byte = out.bytes[index];
+            if (mode64 && byte >= 0x40 && byte <= 0x4F) {
+                wide = (byte & 0x08) != 0;
+                continue;
+            }
+            if (mode64 && byte == 0xD5 && index + 1 < out.bytes.size()) {
+                wide = (out.bytes[index + 1] & 0x08) != 0;
+                break;
+            }
             const bool legacy = byte == 0xF0 || byte == 0xF2 || byte == 0xF3 || byte == 0x2E || byte == 0x36
                 || byte == 0x3E || byte == 0x26 || byte == 0x64 || byte == 0x65 || byte == 0x66 || byte == 0x67;
             if (!legacy) {
                 break;
             }
+            wide = false;
             prefix = prefix || byte == 0x66;
+        }
+        if (wide) {
+            return false;
         }
         return mode16 != prefix;
     }

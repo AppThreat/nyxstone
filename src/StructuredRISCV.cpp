@@ -155,7 +155,12 @@ void decode_riscv(Context& ctx, StructuredInstruction& out)
         const bool raises = name_in(bare.str().c_str(),
             { "FADD", "FSUB", "FMUL", "FDIV", "FSQRT", "FMADD", "FMSUB", "FNMADD", "FNMSUB", "FMIN", "FMAX", "FEQ",
                 "FLT", "FLE", "FCVT", "FCVTMOD", "FROUND", "FROUNDNX", "FMINM", "FMAXM", "FLTQ", "FLEQ" });
-        if (raises) {
+        // Converting a 32-bit integer to double, or any integer up to 64 bits to quad, is exact: it raises no flag, and
+        // the rounding mode does not matter (RISC-V Unprivileged ISA, D extension, FCVT.D.W, FCVT.D.WU; Q extension,
+        // FCVT.Q.W, FCVT.Q.WU, FCVT.Q.L, FCVT.Q.LU). The conversions from a floating-point format, which can see a
+        // signalling NaN, and the other integer conversions keep both.
+        const bool exact = name.starts_with("FCVT_D_W") || name.starts_with("FCVT_Q_W") || name.starts_with("FCVT_Q_L");
+        if (raises && !exact) {
             const unsigned flags = ctx.regs.find("FFLAGS");
             if (flags != 0) {
                 add_register(out.regs_written, ctx.regs.get(flags), true);

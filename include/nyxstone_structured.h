@@ -293,8 +293,9 @@ struct StructuredInstruction {
     /// is its data or base register, a register offset that is the PC, a base update whose base is the PC or the
     /// transfer register, A32 `ldrd` and `strd` with an odd first register or the PC as second register, T32 `ldrd`
     /// with equal or PC registers, `blx` of the PC, T32 `ldm` with both LR and PC, AArch64 `stxr`, `stlxr`, `stxp` and
-    /// `stlxp` whose status register is a data or base register, and PowerPC `bcctr` and `bcctrl` with BO bit 2 clear.
-    /// What the instruction does is not defined, so its other fields describe only what the encoding says.
+    /// `stlxp` whose status register is a data or base register, AArch64 pre-indexed and post-indexed loads and stores
+    /// whose base is also a transferred register, and PowerPC `bcctr` and `bcctrl` with BO bit 2 clear. What the
+    /// instruction does is not defined, so its other fields describe only what the encoding says.
     bool unpredictable = false;
 
     /// ARM32 only: the instruction carries a condition and it is not "always".
