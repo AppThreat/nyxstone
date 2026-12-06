@@ -37,6 +37,45 @@ namespace {
         }
         list.push_back(RegisterAccess { reg, implicit, clears_upper });
     }
+
+    // The registers that the printed operand list names as operands of their own, lowercase. A register inside a
+    // memory operand (`[rdi]`, `(r3)`) is not one of them, because the printer writes it as part of an address and the
+    // instruction's own use of the register (the update of a stack pointer, the string instructions' index registers)
+    // is not written. A register list (`{r0, r1}`) is split into its registers.
+    std::vector<std::string> printed_operand_registers(llvm::StringRef text)
+    {
+        std::vector<std::string> names;
+        text = text.trim();
+        // The mnemonic and any prefix belong to the first operand's segment, whose last word is the operand.
+        std::string segment;
+        int depth = 0;
+        const auto flush = [&]() {
+            llvm::StringRef word = llvm::StringRef(segment).trim();
+            const size_t space = word.find_last_of(" \t");
+            if (space != llvm::StringRef::npos) {
+                word = word.substr(space + 1);
+            }
+            word = word.trim("{}!^ \t");
+            if (!word.empty() && word.find_first_of("[]()") == llvm::StringRef::npos) {
+                names.push_back(word.lower());
+            }
+            segment.clear();
+        };
+        for (const char c : text) {
+            if (c == '[' || c == '(') {
+                ++depth;
+            } else if (c == ']' || c == ')') {
+                depth = std::max(0, depth - 1);
+            }
+            if (c == ',' && depth == 0) {
+                flush();
+            } else {
+                segment.push_back(c);
+            }
+        }
+        flush();
+        return names;
+    }
 } // namespace
 
 // Register tuples (`X0_X1`, `R0_R1`, `D0_D1`, `LR_XZR`, `X10_PD`, PPC register pairs) are super-registers in LLVM's
@@ -449,6 +488,21 @@ StructuredInstruction StructuredBuilder::build(
         break;
     default:
         break;
+    }
+
+    // A register that the instruction printer writes as an operand (`add al, 5`, `in al, dx`, `shl ecx, cl`) is an
+    // explicit operand of the text, though LLVM lists it among the implicit uses and definitions of the opcode.
+    {
+        const std::vector<std::string> printed = printed_operand_registers(text);
+        for (std::vector<RegisterAccess>* list : { &out.regs_read, &out.regs_written }) {
+            for (RegisterAccess& entry : *list) {
+                if (entry.implicit
+                    && std::find(printed.begin(), printed.end(), llvm::StringRef(entry.reg.asm_name).lower())
+                        != printed.end()) {
+                    entry.implicit = false;
+                }
+            }
+        }
     }
 
     if (!out.memory.empty()) {

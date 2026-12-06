@@ -1762,6 +1762,65 @@ def test_aarch64_memory_copy_and_set_name_both_pointers():
         assert (mem.direction.name, mem.base.asm_name, mem.width_source) == ("Write", base, "size_register")
         assert atomic(hex_bytes).memory_incomplete is False
 
+def implicit_names(entries):
+    return {entry.reg.asm_name for entry in entries if entry.implicit}
+
+
+def test_x86_registers_that_the_printer_writes_are_explicit():
+    # The Intel SDM operand tables name these registers as operands of the instruction (ADD AL, imm8; ADD EAX, imm32;
+    # TEST EAX, imm32; IN AL, DX; OUT DX, AL; SHL r/m32, CL; XCHG EAX, r32; MOV AL, moffs8), and the printer writes
+    # them, so they are not implicit. Bytes: add al, 5 (04 05); add eax, imm32 (05); test eax, imm32 (a9); in al, dx
+    # (ec); out dx, al (ee); shl ecx, cl (d3 e1); xchg eax, ecx (91); movabs al, [moffs64] (a0).
+    cases = (
+        ("0405", {"al"}, {"al"}),
+        ("05efbeadde", {"eax"}, {"eax"}),
+        ("a9efbeadde", {"eax"}, set()),
+        ("ec", {"dx"}, {"al"}),
+        ("ee", {"dx", "al"}, set()),
+        ("d3e1", {"ecx", "cl"}, {"ecx"}),
+        ("91", {"ecx", "eax"}, {"ecx", "eax"}),
+        ("a0efbeadde00000000", set(), {"al"}),
+    )
+    for hex_bytes, read, written in cases:
+        (insn,) = decode("x86_64-linux-gnu", "", 0x1000, hex_bytes)
+        assert read <= regs(insn.regs_read) and written <= regs(insn.regs_written), insn.assembly
+        assert not (read & implicit_names(insn.regs_read)), insn.assembly
+        assert not (written & implicit_names(insn.regs_written)), insn.assembly
+
+
+def test_x86_registers_that_the_printer_leaves_out_stay_implicit():
+    # The Intel SDM lists these as implicit operands: PUSH decrements RSP (Operation), MUL r/m32 multiplies EAX and
+    # writes EDX:EAX, CWDE widens AX into EAX, and REP MOVSB steps RSI, RDI and counts RCX. A register inside the
+    # printed address (`[rsi]`) is part of the memory operand and not a separate operand. Bytes: push rax; mul ecx;
+    # cwde; rep movsb.
+    (push,) = decode("x86_64-linux-gnu", "", 0x1000, "50")
+    assert {"rsp"} <= implicit_names(push.regs_read) and {"rsp"} <= implicit_names(push.regs_written)
+    assert "rax" not in implicit_names(push.regs_read)
+    (mul,) = decode("x86_64-linux-gnu", "", 0x1000, "f7e1")
+    assert {"eax"} <= implicit_names(mul.regs_read) and {"eax", "edx"} <= implicit_names(mul.regs_written)
+    (cwde,) = decode("x86_64-linux-gnu", "", 0x1000, "98")
+    assert implicit_names(cwde.regs_read) == {"ax"} and implicit_names(cwde.regs_written) == {"eax"}
+    (movs,) = decode("x86_64-linux-gnu", "", 0x1000, "f3a4")
+    assert {"rcx"} <= implicit_names(movs.regs_read) and {"rsi", "rdi", "rcx"} <= implicit_names(movs.regs_written)
+
+
+def test_mips_fp_arithmetic_reads_fcsr_and_not_the_return_address():
+    # MUL.S, MUL.D, DIV.S, DIV.D and MUL.PS round by the rounding mode in the floating-point control and status
+    # register, FCSR (MIPS32 manual, MUL.fmt, DIV.fmt, "Floating Point Control and Status Register"), the register
+    # that the assembler calls FCR31 and prints as $31. It is not $ra, which the manual calls GPR 31 and prints as $ra.
+    # Bytes (little endian): mul.s $f0, $f1, $f2; div.s $f0, $f1, $f2; mul.d and div.d on MIPS32; mul.ps on MIPS64.
+    for triple, features, hex_bytes in (
+        ("mipsel-linux-gnu", "+mips32r2", "02080246"),
+        ("mipsel-linux-gnu", "+mips32r2", "03080246"),
+        ("mipsel-linux-gnu", "+mips32r2", "02102446"),
+        ("mipsel-linux-gnu", "+mips32r2", "03102446"),
+        ("mips64el-linux-gnu", "+mips64r2", "0210c446"),
+    ):
+        (insn,) = decode(triple, features, 0x1000, hex_bytes)
+        names = {entry.reg.name for entry in insn.regs_read}
+        assert "FCR31" in names and not names & {"RA", "RA_64"}, insn.assembly
+        assert all(entry.implicit for entry in insn.regs_read if entry.reg.name == "FCR31")
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
