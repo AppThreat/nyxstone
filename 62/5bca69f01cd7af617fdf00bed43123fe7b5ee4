@@ -1,0 +1,42 @@
+src/StructuredARM.cpp
+  s_d0f1d1015fe797::t_2427771c983079 576,579
+  s_d0f1d1015fe797::t_85faca8b96f8ad 465
+  s_d0f1d1015fe797::t_bf3e772f36c694 577-578
+src/StructuredTarget.h
+  s_d0f1d1015fe797::t_85faca8b96f8ad 123-126
+bindings/python/nyxstone/__init__.py
+  s_d0f1d1015fe797::t_24fe1d891d32c6 88
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_a52e05c17f7515 2050-2158
+bindings/python/README.md
+  s_d0f1d1015fe797::t_bf3e772f36c694 137-138,158-161
+include/nyxstone_structured.h
+  s_d0f1d1015fe797::t_bf67241648480c 164-165
+  s_d0f1d1015fe797::t_24fe1d891d32c6 100-109,115-118
+src/StructuredInstruction.cpp
+  s_d0f1d1015fe797::t_85faca8b96f8ad 81-91
+bindings/python/nyxstone-cpp/pynyxstone.cpp
+  s_d0f1d1015fe797::t_24fe1d891d32c6 340
+src/StructuredAArch64.cpp
+  s_d0f1d1015fe797::t_2427771c983079 16,18,382-483,486,489-498,501-592,595-601,1097
+  s_d0f1d1015fe797::t_6972c11e265c46 593-594
+  s_d0f1d1015fe797::t_9115782d92afb4 1127-1147
+  s_d0f1d1015fe797::t_bf3e772f36c694 484-485,487-488,499-500
+  s_d0f1d1015fe797::t_c069506ee852c8 1098
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "625bca69f01cd7af617fdf00bed43123fe7b5ee4",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
