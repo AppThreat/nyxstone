@@ -286,10 +286,13 @@ struct StructuredInstruction {
     bool memory_incomplete = false;
     /// The encoding is UNPREDICTABLE in the architecture manual, and `target_code` has `unpredictable`. Set for ARM
     /// `vld3` and `vld4` with the PC as base register, for ARM multiplies that write the PC, and for
-    /// NEON register lists that run past d31 (`vtbl`, `vtbx`, `vld1` to `vld4`, `vst1` to `vst4`). Also set for ARM
-    /// `ldm` and `vld1` to `vld4` with the PC as base, `ldrex` with the PC as base or destination, `strex` whose status
-    /// register is its data or base register, a register offset that is the PC, a base update whose base is the PC or
-    /// the transfer register, `blx` of the PC, T32 `ldm` with both LR and PC, AArch64 `stxr`, `stlxr`, `stxp` and
+    /// NEON register lists that run past d31 (`vtbl`, `vtbx`, `vld1` to `vld4`, `vst1` to `vst4`). The literal loads
+    /// (`ldr`, `ldrd`, `ldc`, `vldr`, `pld` with a PC base and no base update) are defined and not marked. Also set for
+    /// ARM `ldm`, `stm`, `vld1` to `vld4` and `vst1` to `vst4` with the PC as base, `ldc`, `stc`, `vldm` and `vstm`
+    /// with the PC as base and a base update, `ldrex` with the PC as base or destination, `strex` whose status register
+    /// is its data or base register, a register offset that is the PC, a base update whose base is the PC or the
+    /// transfer register, A32 `ldrd` and `strd` with an odd first register or the PC as second register, T32 `ldrd`
+    /// with equal or PC registers, `blx` of the PC, T32 `ldm` with both LR and PC, AArch64 `stxr`, `stlxr`, `stxp` and
     /// `stlxp` whose status register is a data or base register, and PowerPC `bcctr` and `bcctrl` with BO bit 2 clear.
     /// What the instruction does is not defined, so its other fields describe only what the encoding says.
     bool unpredictable = false;

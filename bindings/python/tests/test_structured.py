@@ -2578,6 +2578,33 @@ def test_riscv_prefetch_hints_access_no_memory():
         assert access(decode("riscv64-linux-gnu", "+m,+a,+f,+d,+c,+zicbop", 0, code)[0]).direction.name == "None_", code
     assert access(decode("riscv64-linux-gnu", "+m,+a,+f,+d,+c,+zicbom", 0, "0f201500")[0]).direction.name == "Write"
 
+def test_arm_literal_loads_are_not_unpredictable_and_base_update_forms_are():
+    # The literal forms (PC base, no base update) of LDR, LDRB, LDRH, LDRD, LDC, VLDR, VSTR and PLD are defined (Arm ARM,
+    # LDR (literal), VLDR, PLD (literal)). The UNPREDICTABLE rules are n == 15 for LDM, STM and the VLD1 to VLD4 and VST1
+    # to VST4 structures, n == 15 && wback for LDC, STC, VLDM and VSTM, and wback && n == 15 for LDR and STR. Bytes (A32):
+    # vldr d0, [pc, #4] (010b9fed), vldrpl (695bdf5d), vstr d0, [pc, #180] (2d0b8fed), ldr r0, [pc, #8] (08009fe5), ldrd r0,
+    # r1, [pc, #8] (d800cfe1), ldc p13, c3, [pc, #8] (023d9fed), pld [pc, #4] (04f0dff5); Thumb vldr d4, [pc, #4] (9fed014b).
+    # Marked: ldc with pc! (eb3d3fed), stm pc (62428f88), stmdb pc! (5d942fe9), vst3.8 [pc] (0f040ff4), vldmia pc! (020bbfec).
+    for code in ("010b9fed", "695bdf5d", "2d0b8fed", "08009fe5", "d800cfe1", "023d9fed", "04f0dff5", "020bb1ec", "023db1ed"):
+        assert not arm(code).unpredictable, code
+    assert not thumb("9fed014b").unpredictable
+    for code in ("eb3d3fed", "62428f88", "5d942fe9", "0f040ff4", "020bbfec"):
+        assert arm(code).unpredictable, code
+
+
+def test_arm_strd_and_ldrd_unpredictable_rules():
+    # A32 LDRD and STRD are UNPREDICTABLE with an odd first register or the PC as second register, not for a PC base
+    # without a base update (Arm ARM, STRD (register)); T32 LDRD is UNPREDICTABLE with t == t2 (Arm ARM, LDRD (immediate)).
+    # Bytes: strdeq r12, sp, [pc, -r12] (fcc00f01) is allowed; strd r0, r1, [r3, r2] (f20083e1) is allowed; Thumb ldrd r6, r6,
+    # [r4], #28 (f4e80766) is marked; Thumb ldrd r6, r7, [r4], #28 (f4e86776) is the control.
+    assert not arm("fcc00f01").unpredictable and not arm("f20083e1").unpredictable
+    assert thumb("f4e80766").unpredictable and not thumb("f4e86776").unpredictable
+
+
+def test_arm_svc_reads_no_stack_pointer_byte():
+    # SVC reads no SP (Arm ARM, SVC); 000000ef is svc #0.
+    assert "sp" not in regs(arm("000000ef").regs_read)
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

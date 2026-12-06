@@ -165,7 +165,7 @@ Each result carries:
   that a consumer can tell the two apart.
 
 `unpredictable` is set for the encodings that the architecture manual calls UNPREDICTABLE (ARM `vld3` and `vld4` with
-the PC as base, ARM multiplies that write the PC, NEON register lists that run past d31, ARM `ldm`, `ldrex`, `strex`,
+the PC as base, ARM multiplies that write the PC, NEON register lists that run past d31, ARM `ldm`, `stm`, `vst1` to `vst4`, `ldc` and `stc` with a PC base (the literal loads such as `vldr` and `ldr` are not marked), `ldrex`, `strex`, `ldrd` and `strd`,
 register-offset and base-update forms with a PC or overlapping register, `blx pc`, T32 `ldm` with LR and PC, AArch64
 `stxr` with its status register equal to a data or base register, PowerPC `bcctr` with BO bit 2 clear), which also
 have `unpredictable` in `target_code`. Other `target_code` entries added in this release are `count_register` (x86
