@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "appthreat-nyxstone"
-version = "0.3.3"
+version = "0.3.4"
 description = "Python bindings for the nyxstone assembler and disassembler, with structured disassembly. A fork by AppThreat."
 readme = "README.md"
 requires-python = ">=3.10"

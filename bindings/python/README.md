@@ -39,7 +39,7 @@ The package and the LLVM version it is linked with are available at run time:
 ```python
 import nyxstone
 
-nyxstone.__version__   # '0.3.3'
+nyxstone.__version__   # '0.3.4'
 nyxstone.llvm_version  # '23.1.7'
 ```
 
