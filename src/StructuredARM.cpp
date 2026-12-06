@@ -603,12 +603,29 @@ namespace {
             access.width_bytes = width;
             access.width_source = (lane || replicate) ? "element" : "list";
         }
-        if (d_registers > 2 && count == 1) {
+        // `vld1` of three or four registers and `vld2` of four name only the first D register.
+        const bool first_only = !(lane || replicate) && !rest.empty()
+            && ((count == 1 && d_registers > 2) || (count == 2 && rest[0] == 'q'));
+        if (first_only) {
             for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
                 if (index != base_operand && ctx.is_reg(index) && !ctx.is_memory_operand(index)
                     && register_name(ctx, index).starts_with("D")) {
                     expand_d_list(ctx, out, index, d_registers, loads);
                     break;
+                }
+            }
+        }
+        // A list that LLVM writes as a Q register (`vld2.8 {d0, d1}` is `q0`) also names its two D registers.
+        for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+            const llvm::StringRef reg = register_name(ctx, index);
+            unsigned number = 0;
+            if (index == base_operand || !reg.starts_with("Q") || reg.drop_front(1).getAsInteger(10, number)) {
+                continue;
+            }
+            for (unsigned half = 0; half < 2; ++half) {
+                const unsigned d_register = ctx.regs.find("D" + std::to_string(number * 2 + half));
+                if (d_register != 0) {
+                    add_register(loads ? out.regs_written : out.regs_read, ctx.regs.get(d_register), false);
                 }
             }
         }

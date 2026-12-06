@@ -1527,6 +1527,51 @@ def test_arm_post_index_offsets_are_decoded():
     assert access(arm("0400b1e4")).writeback_offset == 4
     assert access(arm("f20011e0")).has_writeback_offset is False
 
+def test_arm_neon_structure_forms_list_every_register_with_their_width():
+    # VLD2, VLD3, VLD4 and the matching stores move the registers of the list whole, 8 bytes for each D register, and a
+    # lane or replicating form moves one element for each register of the structure (Arm ARM, VLD2 to VLD4, VST2 to
+    # VST4 (multiple, single lane and all lanes)). Double-spaced lists name d0, d2, d4 and d6. Bytes (ARM): vld2.8
+    # {d0,d1}; vld2.8 {d0,d2}; vld2.16 {d0-d3}!; vld3.8 {d0,d2,d4}; vld4.8 {d0-d3}; vld4.8 {d0,d2,d4,d6}!;
+    # vst2.8 {d0,d1}; vst3.8 {d0-d2}!; vst4.16 {d0,d2,d4,d6}, [r0], r1. Thumb: vst2.16 {d0-d3}; vst2.8 {d0,d2};
+    # vld4.32 {d0[1],d2[1],d4[1],d6[1]}; vld3.8 {d0,d2,d4}!.
+    cases = (
+        (arm("0f0820f4"), 16, {"d0", "d1"}),
+        (arm("0f0920f4"), 16, {"d0", "d2"}),
+        (arm("4d0320f4"), 32, {"d0", "d1", "d2", "d3"}),
+        (arm("0f0520f4"), 24, {"d0", "d2", "d4"}),
+        (arm("0f0020f4"), 32, {"d0", "d1", "d2", "d3"}),
+        (arm("0d0120f4"), 32, {"d0", "d2", "d4", "d6"}),
+        (thumb("a0f9cf0b"), 16, {"d0", "d2", "d4", "d6"}),
+        (thumb("20f90d05"), 24, {"d0", "d2", "d4"}),
+    )
+    for insn, width, registers in cases:
+        assert access(insn).width_bytes == width, insn.assembly
+        assert registers <= regs(insn.regs_written) | {"q0"}, insn.assembly
+        assert insn.memory_incomplete is False
+    stores = ((arm("0f0800f4"), 16, {"q0"}), (arm("0d0400f4"), 24, {"d0", "d1", "d2"}),
+              (arm("410100f4"), 32, {"d0", "d2", "d4", "d6"}), (thumb("00f94f03"), 32, {"d0", "d1", "d2", "d3"}),
+              (thumb("00f90f09"), 16, {"d0", "d2"}))
+    for insn, width, registers in stores:
+        assert access(insn).direction.name == "Write" and access(insn).width_bytes == width, insn.assembly
+        assert registers <= regs(insn.regs_read), insn.assembly
+    # The double-spaced replicating and lane forms: vld2.8 {d0[],d2[]}!; vld4.8 {d0[],d2[],d4[],d6[]}, [r0], r2;
+    # vld3.16 {d0[],d2[],d4[]}; vst3.32 {d0[1],d2[1],d4[1]}; vst4.8 {d0[1]-d3[1]}.
+    assert access(arm("2d0da0f4")).width_bytes == 2 and access(arm("2d0da0f4")).writeback_offset == 2
+    assert access(arm("220fa0f4")).width_bytes == 4 and access(arm("220fa0f4")).has_writeback_offset is False
+    assert access(arm("6f0ea0f4")).width_bytes == 6
+    assert access(arm("cf0a80f4")).width_bytes == 12
+    assert access(arm("2f0380f4")).width_bytes == 4
+    # The post-index steps: vst3.8 {d0-d2}! adds the 24 bytes stored, vld4.8 {d0,d2,d4,d6}! adds 32.
+    assert access(arm("0d0400f4")).writeback_offset == 24 and access(arm("0d0120f4")).writeback_offset == 32
+
+
+def test_arm_coprocessor_transfer_is_complete_for_its_first_word():
+    # The memory access of ldc and stc is modelled for the first word (see `width_source`), so it is not incomplete.
+    for insn in (arm("706532ed"), arm("68653cec"), arm("0565ccec"), thumb("95ed0236")):
+        assert insn.memory_incomplete is False
+        assert access(insn).decomposed and access(insn).width_source == "first_word"
+        assert access(insn).base.valid if hasattr(access(insn).base, "valid") else access(insn).base is not None
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):
