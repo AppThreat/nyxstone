@@ -2248,13 +2248,13 @@ def test_x86_every_relative_branch_wraps_at_the_operand_size():
 
 def test_x86_st0_is_explicit_only_when_the_printer_names_it():
     # FCMOVcc writes ST(0) from ST(i) and reads both; FST and FSTP ST(i) read ST(0) and write ST(i) (Intel SDM, FCMOVcc and
-    # FST/FSTP). The printer writes `st` for FCMOVcc and for `fst st(0)`, so ST(0) is explicit there, and it does not for
-    # `fst st(1)`, where ST(0) is read implicitly. Bytes: da c1 (fcmovb st, st(1)); dd d0 (fst st(0)); dd d1 (fst st(1)).
+    # FST/FSTP). The printer writes `st` for FCMOVcc and for `fst st(0)` as the destination; the source of `fst` is never named, so its read of ST(0) is implicit, as for
+    # `fst st(1)`. Bytes: da c1 (fcmovb st, st(1)); dd d0 (fst st(0)); dd d1 (fst st(1)).
     fcmov = decode("x86_64-linux-gnu", "", 0, "dac1")[0]
     assert _implicit(fcmov.regs_read, "st") == [False] and _implicit(fcmov.regs_written, "st") == [False]
     assert _implicit(fcmov.regs_read, "st(1)") == [False]
     fst0 = decode("x86_64-linux-gnu", "", 0, "ddd0")[0]
-    assert _implicit(fst0.regs_read, "st") == [False] and _implicit(fst0.regs_written, "st") == [False]
+    assert _implicit(fst0.regs_read, "st") == [True] and _implicit(fst0.regs_written, "st") == [False]
     fst1 = decode("x86_64-linux-gnu", "", 0, "ddd1")[0]
     assert _implicit(fst1.regs_read, "st") == [True] and _implicit(fst1.regs_written, "st(1)") == [False]
 
@@ -2290,6 +2290,28 @@ def test_arm_vld3_and_vld4_with_the_pc_and_a_base_update_are_not_complete():
         assert arm(code).memory_incomplete and "unpredictable" in arm(code).target_code, code
     assert not arm("0f042ff4").memory_incomplete
     assert not arm("0d0421f4").memory_incomplete and access(arm("0d0421f4")).width_bytes == 24
+
+
+def test_x87_st0_operand_that_aliases_the_implicit_st0_follows_the_printed_text():
+    # FCMOVcc ST(0), ST(i) and FADD ST(0), ST(i) write ST(0) and read ST(0) and ST(i); FST and FSTP ST(i) read ST(0) and write
+    # ST(i) (Intel SDM, FCMOVcc, FADD, FST). When ST(i) is ST(0) the printer still writes `st` as the destination, so the
+    # write of ST(0) is explicit; `fst st(0)` and `fstp st(0)` do not name the source, so their read of ST(0) is implicit.
+    # Controls dac9 (fcmove st, st(1)), d8c1 (fadd st, st(1)) and ddd1 (fst st(1)) have the same flags.
+    def x87(code):
+        return decode("x86_64-linux-gnu", "", 0, code)[0]
+
+    for code in ("dac8", "dbc0", "dad8", "dac0", "dac9", "d8c0", "d8c8", "d8e0", "d8e8", "d8f0", "d8f8", "d8c1", "dcc0",
+                 "dce0", "dce8", "dcf0", "dcf8"):
+        assert _implicit(x87(code).regs_read, "st") == [False], code
+    for code in ("dac8", "dbc0", "dad8", "dac0", "dac9", "d8c0", "d8c8", "d8e0", "d8e8", "d8f0", "d8f8", "d8c1", "dcc0",
+                 "dce0", "dce8", "dcf0", "dcf8"):
+        assert _implicit(x87(code).regs_written, "st") == [False], code
+    for code in ("ddd0", "ddd8"):
+        insn = x87(code)
+        assert _implicit(insn.regs_read, "st") == [True] and _implicit(insn.regs_written, "st") == [False], code
+    for code in ("ddd1", "ddd9"):
+        insn = x87(code)
+        assert _implicit(insn.regs_read, "st") == [True] and _implicit(insn.regs_written, "st(1)") == [False], code
 
 
 if __name__ == "__main__":

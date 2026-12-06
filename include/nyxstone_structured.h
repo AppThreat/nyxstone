@@ -267,6 +267,11 @@ struct StructuredInstruction {
 
     std::vector<StructuredOperand> operands;
     /// Registers the instruction reads, explicit ones first in operand order, then implicit ones.
+    /// A register appears once in a list, whatever roles it has, so `implicit` is decided per register: it is false
+    /// when the printed instruction names the register in the role that the list stands for (a read or a write), and
+    /// true otherwise. Where an operand aliases an implicit register, the roles are told apart by the printed text: for
+    /// the x87 `fadd st, st(0)` and `fcmove st, st(0)` the written `st` is explicit, and for `fst st(0)` and `fstp
+    /// st(0)` the read of ST(0), which the printer does not name, is implicit while the write is explicit.
     std::vector<RegisterAccess> regs_read;
     /// Registers the instruction writes, in the same order.
     std::vector<RegisterAccess> regs_written;

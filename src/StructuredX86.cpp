@@ -343,6 +343,37 @@ void decode_x86(Context& ctx, StructuredInstruction& out)
         note_target_code(out, "x87_top");
     }
 
+    // x87 instructions whose operand st(i) is st(0) alias the implicit ST(0) of the descriptor. A register list holds a
+    // register once, so the flag follows the printed text: the destination that the printer writes first (`st` or
+    // `st(0)` of `fadd st, st(0)`, `fcmove st, st(0)`) is an explicit write, and the source ST(0) of `fst st(0)` and
+    // `fstp st(0)`, which the printer does not name, is an implicit read.
+    {
+        const llvm::StringRef text = ctx.text.trim();
+        const size_t space = text.find_first_of(" \t");
+        const std::string mnemonic = text.substr(0, space).lower();
+        std::string first;
+        if (space != llvm::StringRef::npos) {
+            first = text.substr(space).split(',').first.trim().lower();
+        }
+        const unsigned top_id = ctx.regs.find("ST0");
+        const bool destination_is_top = first == "st" || first == "st(0)";
+        const bool arithmetic = llvm::StringRef(mnemonic).starts_with("fcmov")
+            || name_in(mnemonic.c_str(), { "fadd", "fmul", "fsub", "fsubr", "fdiv", "fdivr" });
+        if (top_id != 0 && destination_is_top && arithmetic) {
+            for (RegisterAccess& entry : out.regs_written) {
+                if (entry.reg == ctx.regs.get(top_id)) {
+                    entry.implicit = false;
+                }
+            }
+        } else if (top_id != 0 && first == "st(0)" && (mnemonic == "fst" || mnemonic == "fstp")) {
+            for (RegisterAccess& entry : out.regs_read) {
+                if (entry.reg == ctx.regs.get(top_id)) {
+                    entry.implicit = true;
+                }
+            }
+        }
+    }
+
     // `arpl r/m16, r16` reads and may write the destination and sets ZF (Intel SDM, ARPL).
     if (name.starts_with("ARPL")) {
         if (ctx.is_reg(0)) {
