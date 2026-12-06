@@ -900,6 +900,11 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
             }
         }
     }
+    // `bl`, `blx` and `svc` read no stack pointer (Arm ARM, BL, BLX (immediate), BLX (register), SVC): LLVM adds the
+    // use only to model the calling convention.
+    if (ctx.desc.isCall() || bare.starts_with("SVC") || bare.starts_with("tSVC")) {
+        remove_implicit_register(out.regs_read, ctx.regs.find("SP"));
+    }
     // These instructions set the sticky Q flag of the APSR on saturation or overflow (Arm ARM, QADD, QDADD, QDSUB,
     // QSUB, SMLABB, SMLAD, SMLAWB, SMLSD, SMUAD, SSAT, SSAT16, USAT, USAT16).
     if (name_in(bare,
