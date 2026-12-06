@@ -120,6 +120,12 @@ void decode_ppc(Context& ctx, StructuredInstruction& out)
 
     MemoryAccess access;
     access.direction = direction_from_flags(ctx.desc);
+    // A store-conditional stores only if the reservation still holds and does not read memory (Power ISA Book II,
+    // Store Word Conditional Indexed); LLVM flags it as both a load and a store.
+    if (ctx.name.starts_with("STBCX") || ctx.name.starts_with("STHCX") || ctx.name.starts_with("STWCX")
+        || ctx.name.starts_with("STDCX")) {
+        access.direction = AccessDirection::Write;
+    }
     const Resolved resolved = resolve(ctx.name);
     if (resolved.width != 0) {
         access.width_bytes = resolved.width;

@@ -151,6 +151,11 @@ void decode_mips(Context& ctx, StructuredInstruction& out)
             out.is_branch = true;
             out.is_indirect_branch = true;
             note_target_code(out, "flag:call");
+        } else if (!out.is_call) {
+            // The `.hb` forms (hazard barrier) link too, but LLVM's tables do not flag them as calls (MIPS32 manual,
+            // JALR.HB: GPR[rd] receives the return address).
+            out.is_call = true;
+            note_target_code(out, "flag:call");
         }
     }
     // `jr $ra` is the return, and LLVM has a separate pseudo-instruction for it that the disassembler never makes.

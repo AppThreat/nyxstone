@@ -578,10 +578,9 @@ def test_ppc_indexed_and_zero_base_forms():
     assert shape(access(ldx)) == ("Read", "r5", "r3", 1, 0, 8, "None_")
     # cpp__cwe362_concurrency.so at 0x845fc: stdcx. 4, 0, 3 (RA = 0 means no base register)
     (stdcx,) = decode(triple, "", 0x845FC, "ad19807c")
-    # The access follows LLVM's descriptor flags: the store conditional is
-    # modelled as a load and a store (read-modify-write), the way AArch64's
-    # `stxr` is modelled.
-    assert shape(access(stdcx)) == ("ReadWrite", None, "r3", 1, 0, 8, "None_")
+    # A store conditional stores if the reservation holds and reads no memory (Power ISA Book II, Store Doubleword
+    # Conditional Indexed), although LLVM flags it as a load and a store.
+    assert shape(access(stdcx)) == ("Write", None, "r3", 1, 0, 8, "None_")
 
 
 def test_ppc_control_flow():
@@ -1820,6 +1819,34 @@ def test_mips_fp_arithmetic_reads_fcsr_and_not_the_return_address():
         names = {entry.reg.name for entry in insn.regs_read}
         assert "FCR31" in names and not names & {"RA", "RA_64"}, insn.assembly
         assert all(entry.implicit for entry in insn.regs_read if entry.reg.name == "FCR31")
+
+def test_mips_jalr_hb_calls_when_rd_is_not_zero():
+    # JALR.HB rs places the return address in GPR[rd] (rd = 31 when omitted) and jumps with a hazard barrier, so with
+    # rd != 0 it is a call, as JALR is; with rd = 0 it is a plain jump (MIPS32 and MIPS64 manuals, JALR.HB). Bytes:
+    # jalr.hb $25 (rd = 31, hint 16) on MIPS32 and MIPS64; jalr.hb $4, $25; jalr.hb $zero, $25 on MIPS32, MIPS64 and
+    # release 6, where the zero form is spelled jr.hb.
+    for triple, features in (("mipsel-linux-gnu", "+mips32r2"), ("mips64el-linux-gnu", "+mips64r2"),
+                             ("mipsel-linux-gnu", "+mips32r6"), ("mips64el-linux-gnu", "+mips64r6")):
+        (link,) = decode(triple, features, 0x1000, "09fc2003")
+        assert link.kind.name == "IndirectCall" and link.is_call, (triple, features)
+        assert regs(link.regs_written) == {"$ra"} and "$25" in regs(link.regs_read)
+        (other,) = decode(triple, features, 0x1000, "09242003")
+        assert other.kind.name == "IndirectCall" and regs(other.regs_written) == {"$4"}
+        (jump,) = decode(triple, features, 0x1000, "09042003")
+        assert jump.kind.name == "IndirectBranch" and not jump.is_call and regs(jump.regs_written) == set()
+
+
+def test_ppc_store_conditional_only_writes():
+    # A store-conditional stores if the reservation holds and reads no memory (Power ISA Book II, Store Word Conditional
+    # Indexed, and the byte, halfword and doubleword forms); it sets CR0. Bytes: stwcx. 3, 4, 5.
+    (stwcx,) = decode("powerpc64le-linux-gnu", "", 0x1000, "2d29647c")
+    assert stwcx.assembly == "stwcx. 3, 4, 5"
+    assert access(stwcx).direction.name == "Write" and access(stwcx).width_bytes == 4
+    assert "cr0" in regs(stwcx.regs_written)
+    for asm, width in (("stbcx. 3, 4, 5", 1), ("sthcx. 3, 4, 5", 2), ("stdcx. 3, 4, 5", 8)):
+        code = Nyxstone("powerpc64le-linux-gnu").assemble(asm, 0x1000)
+        (insn,) = decode("powerpc64le-linux-gnu", "", 0x1000, bytes(code).hex())
+        assert (access(insn).direction.name, access(insn).width_bytes) == ("Write", width), asm
 
 if __name__ == "__main__":
     failures = 0
