@@ -366,6 +366,20 @@ namespace {
             }
         }
 
+        // A data-processing instruction with the S bit and the PC as destination (`subs pc, lr, #4`, `movs pc, lr`) is
+        // an exception return: it copies the SPSR to the CPSR as it writes the PC (Arm ARM, SUBS PC, LR and related
+        // instructions, A32).
+        if (!thumb && ctx.is_reg(0) && ctx.reg_id(0) != 0 && ctx.regs.get(ctx.reg_id(0)).name == "PC" && cpsr != 0
+            && spsr != 0
+            && std::any_of(out.operands.begin(), out.operands.end(), [&](const StructuredOperand& operand) {
+                   return operand.kind == OperandKind::Register && operand.is_def && operand.reg.name == "CPSR";
+               })) {
+            add_register(out.regs_read, ctx.regs.get(spsr), true);
+            out.is_return = true;
+            note_target_code(out, "status_register");
+            note_target_code(out, "flag:return");
+        }
+
         const int rotated = modified_immediate_operand(ctx, bare);
         if (rotated >= 0) {
             const int64_t packed = ctx.imm(static_cast<unsigned>(rotated));
@@ -731,6 +745,17 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
     }
 
     decode_arm_memory(ctx, out, bare, thumb);
+    // VLD3 and VLD4 with the PC as base register and a base update are UNPREDICTABLE (Arm ARM, VLD3 and VLD4, "if n ==
+    // 15
+    // ... then UNPREDICTABLE"). The access is kept but not described as complete.
+    if (bare.starts_with("VLD3") || bare.starts_with("VLD4")) {
+        for (MemoryAccess& access : out.memory) {
+            if (access.writeback != Writeback::None && access.base.valid() && access.base.name == "PC") {
+                access.decomposed = false;
+                note_target_code(out, "unpredictable");
+            }
+        }
+    }
     decode_registers_and_values(ctx, out, bare, thumb);
     decode_special_forms(ctx, out, bare, thumb);
 

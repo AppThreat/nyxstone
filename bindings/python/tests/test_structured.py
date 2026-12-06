@@ -2270,6 +2270,28 @@ def test_x86_ascii_adjust_instructions_use_ax_as_the_manual_says():
         assert (regs(insn.regs_read), regs(insn.regs_written)) == (read, written), code
 
 
+def test_arm_exception_returns_read_the_spsr():
+    # SUBS PC, LR, #imm and MOVS PC, LR (A32) restore the CPSR from the SPSR as they write the PC (Arm ARM, SUBS PC, LR and
+    # related instructions). Bytes: subs pc, lr, #4 (04f05ee2); movs pc, lr (0ef0b0e1); subs pc, lr, r1, lsl #2 (01f15ee0).
+    for code in ("04f05ee2", "0ef0b0e1", "01f15ee0"):
+        insn = arm(code)
+        assert insn.kind.name == "Return", code
+        assert {"lr", "spsr"} <= regs(insn.regs_read) and {"pc", "cpsr"} <= regs(insn.regs_written), code
+    # A plain `sub pc, lr, #4` has no S bit and restores nothing.
+    assert "spsr" not in regs(arm("04f04ee2").regs_read)
+
+
+def test_arm_vld3_and_vld4_with_the_pc_and_a_base_update_are_not_complete():
+    # VLD3 and VLD4 with Rn = 15 are UNPREDICTABLE when the base is updated (Arm ARM, VLD3 and VLD4 (multiple structures)),
+    # so no confident access is reported. Without the update the access is complete. Bytes: vld3.8 {d0-d2}, [pc]! (0d042ff4),
+    # vld4.8 {d0-d3}, [pc]! (0d002ff4), vld3.8 {d0-d2}, [pc], r2 (02042ff4), vld3.8 {d0-d2}, [pc] (0f042ff4), vld3.8
+    # {d0-d2}, [r1]! (0d0421f4).
+    for code in ("0d042ff4", "0d002ff4", "02042ff4"):
+        assert arm(code).memory_incomplete and "unpredictable" in arm(code).target_code, code
+    assert not arm("0f042ff4").memory_incomplete
+    assert not arm("0d0421f4").memory_incomplete and access(arm("0d0421f4")).width_bytes == 24
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().items()):

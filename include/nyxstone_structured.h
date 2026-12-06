@@ -272,7 +272,9 @@ struct StructuredInstruction {
     std::vector<RegisterAccess> regs_written;
     std::vector<MemoryAccess> memory;
     /// The opcode touches memory (`may_load` or `may_store`) and no access was found for it, or an access is not
-    /// decomposed. Counts instructions that this build leaves incomplete.
+    /// decomposed. Counts instructions that this build leaves incomplete. It is also set, with `unpredictable` in
+    /// `target_code`, for an encoding that the architecture manual calls UNPREDICTABLE (ARM `vld3` and `vld4` with the
+    /// PC as base register and a base update), whose behaviour is not defined.
     bool memory_incomplete = false;
 
     /// ARM32 only: the instruction carries a condition and it is not "always".
