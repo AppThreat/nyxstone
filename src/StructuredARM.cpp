@@ -16,6 +16,7 @@
 #include <cctype>
 #include <cstdint>
 #include <iterator>
+#include <string>
 
 namespace nyxstone::structured {
 
@@ -231,6 +232,209 @@ namespace {
         return true;
     }
 
+    void set_writeback_offset(MemoryAccess& access, int64_t offset)
+    {
+        access.has_writeback_offset = true;
+        access.writeback_offset = offset;
+    }
+
+    void set_value(
+        StructuredInstruction& out, unsigned operand, int64_t value, const char* meaning, const char* shift = "")
+    {
+        if (operand < out.operands.size()) {
+            out.operands[operand].has_value = true;
+            out.operands[operand].value = value;
+            out.operands[operand].value_meaning = meaning;
+            out.operands[operand].shift = shift;
+        }
+    }
+
+    // The D register `offset` places after the D register `first`, 0 when `first` is no D register.
+    unsigned d_register_after(Context& ctx, unsigned first, unsigned offset)
+    {
+        const llvm::StringRef name = ctx.regs.info().getName(first);
+        unsigned number = 0;
+        if (!name.starts_with("D") || name.drop_front(1).getAsInteger(10, number)) {
+            return 0;
+        }
+        return ctx.regs.find("D" + std::to_string(number + offset));
+    }
+
+    // NEON register lists of three or four D registers have one operand in LLVM's MCInst, the first register. The
+    // others are the registers that follow it.
+    void expand_d_list(Context& ctx, StructuredInstruction& out, unsigned operand, unsigned count, bool loads)
+    {
+        if (!ctx.is_reg(operand)) {
+            return;
+        }
+        set_operand_role(out, operand, "register_list", out.operands[operand].memory_index);
+        for (unsigned index = 1; index < count; ++index) {
+            const unsigned next = d_register_after(ctx, ctx.reg_id(operand), index);
+            if (next != 0) {
+                add_register(loads ? out.regs_written : out.regs_read, ctx.regs.get(next), false);
+            }
+        }
+    }
+
+    // The position of an operand that carries an ARM immediate in the packed `so_reg_imm` form (shift opcode in the
+    // low three bits, amount above them), or -1. These are the register data-processing instructions whose second
+    // source is shifted by an immediate.
+    int shifted_register_operand(const Context& ctx, llvm::StringRef bare, bool thumb)
+    {
+        const bool shifted_name = bare.ends_with("rsi") || name_in(bare, { "MOVsi", "MVNsi", "MOVSsi" })
+            || (thumb && ctx.name.starts_with("t2")
+                && (bare.ends_with("rs") || name_in(bare, { "MVNs", "MOVsi", "MOVSsi", "MOVSsi" })));
+        if (!shifted_name) {
+            return -1;
+        }
+        for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+            const llvm::MCOperandInfo* info = ctx.operand_info(index);
+            if (ctx.is_imm(index) && (info == nullptr || !info->isPredicate())) {
+                return static_cast<int>(index);
+            }
+        }
+        return -1;
+    }
+
+    // The immediate operand of the data-processing instructions with a modified immediate: eight bits rotated right
+    // by twice a four-bit field, packed above the value (ARMAddressingModes.h, getSOImmVal).
+    int modified_immediate_operand(const Context& ctx, llvm::StringRef bare)
+    {
+        if (!name_in(bare,
+                { "ADCri", "ADDri", "ANDri", "BICri", "CMNri", "CMPri", "EORri", "ORRri", "RSBri", "RSCri", "SBCri",
+                    "SUBri", "TEQri", "TSTri", "MOVi", "MVNi", "MSRi" })
+            || ctx.name.starts_with("t2")) {
+            return -1;
+        }
+        for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+            const llvm::MCOperandInfo* info = ctx.operand_info(index);
+            if (ctx.is_imm(index) && (info == nullptr || !info->isPredicate())) {
+                // MSRi has the mask first and the packed immediate second.
+                if (bare == "MSRi" && index == 0) {
+                    continue;
+                }
+                return static_cast<int>(index);
+            }
+        }
+        return -1;
+    }
+
+    // The status-register facts that LLVM's tables leave out or get wrong, and the decoded values of packed
+    // immediates.
+    void decode_registers_and_values(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
+    {
+        const unsigned cpsr = ctx.regs.find("CPSR");
+        const unsigned spsr = ctx.regs.find("SPSR");
+
+        // `mrs r0, apsr` reads the status register and `mrs r0, spsr` the saved one (Arm ARM, MRS).
+        if (name_in(bare, { "MRS", "MRS_AR" }) && cpsr != 0) {
+            add_register(out.regs_read, ctx.regs.get(cpsr), true);
+            note_target_code(out, "status_register");
+        } else if (name_in(bare, { "MRSsys", "MRSsys_AR" }) && spsr != 0) {
+            add_register(out.regs_read, ctx.regs.get(spsr), true);
+            note_target_code(out, "status_register");
+        }
+        // `msr` writes the CPSR or, with the R bit (bit 4 of its mask operand) set, the SPSR (Arm ARM, MSR). LLVM
+        // lists a CPSR definition for both.
+        if (name_in(bare, { "MSR", "MSRi" }) && ctx.is_imm(0) && spsr != 0) {
+            if ((ctx.imm(0) & 0x10) != 0) {
+                remove_implicit_register(out.regs_written, cpsr);
+                add_register(out.regs_written, ctx.regs.get(spsr), true);
+                note_target_code(out, "status_register");
+            }
+        }
+        // The exception-return form of `ldm` (a `^` after the list, PC in it) restores the CPSR from the SPSR (Arm
+        // ARM, LDM (exception return)).
+        if (ctx.name.starts_with("sysLDM") || ctx.name.starts_with("t2sysLDM")) {
+            bool loads_pc = false;
+            for (const RegisterAccess& written : out.regs_written) {
+                loads_pc = loads_pc || (!written.implicit && (written.reg.name == "PC" || written.reg.name == "R15"));
+            }
+            if (loads_pc && cpsr != 0 && spsr != 0) {
+                add_register(out.regs_written, ctx.regs.get(cpsr), true);
+                add_register(out.regs_read, ctx.regs.get(spsr), true);
+                note_target_code(out, "status_register");
+            }
+        }
+
+        const int rotated = modified_immediate_operand(ctx, bare);
+        if (rotated >= 0) {
+            const int64_t packed = ctx.imm(static_cast<unsigned>(rotated));
+            const uint32_t byte = static_cast<uint32_t>(packed & 0xff);
+            const unsigned rotation = static_cast<unsigned>(((packed >> 8) & 0xf) * 2);
+            const uint32_t value = rotation == 0 ? byte : (byte >> rotation) | (byte << (32 - rotation));
+            set_value(out, static_cast<unsigned>(rotated), value, "rotated_immediate");
+        }
+        const int shifted = shifted_register_operand(ctx, bare, thumb);
+        if (shifted >= 0) {
+            const int64_t packed = ctx.imm(static_cast<unsigned>(shifted));
+            const char* shift = shift_name(packed & 7);
+            int64_t amount = packed >> 3;
+            if (llvm::StringRef(shift) == "rrx") {
+                amount = 1;
+                // The carry flag shifts in at the top (Arm ARM, RRX).
+                add_register(out.regs_read, ctx.regs.get(cpsr), true);
+                note_target_code(out, "status_register");
+            } else if (amount == 0 && llvm::StringRef(shift) == "ror") {
+                amount = 1;
+                shift = "rrx";
+                add_register(out.regs_read, ctx.regs.get(cpsr), true);
+                note_target_code(out, "status_register");
+            } else if (amount == 0 && (llvm::StringRef(shift) == "lsr" || llvm::StringRef(shift) == "asr")) {
+                amount = 32;
+            }
+            set_value(out, static_cast<unsigned>(shifted), amount, "shift_amount", shift);
+        }
+    }
+
+    // `adr`, the table branches and the table lookups, which have no memory operand LLVM describes.
+    void decode_special_forms(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
+    {
+        // `adr rd, #imm`: Thumb `tADR` counts words and `t2ADR` bytes, from Align(PC, 4) with PC the address plus 4
+        // (Arm ARM, ADR). LLVM gives the first as a PC-relative operand and the second as a plain one, with no target.
+        if ((ctx.name == "tADR" || ctx.name == "t2ADR") && ctx.inst.getNumOperands() >= 2 && ctx.is_imm(1)) {
+            const int64_t offset = ctx.name == "tADR" ? ctx.imm(1) * 4 : sign_extend_32(ctx.imm(1));
+            const uint64_t target = ((ctx.address + 4) & ~uint64_t { 3 }) + static_cast<uint64_t>(offset);
+            out.operands[1].kind = OperandKind::PcRelative;
+            out.operands[1].has_target = true;
+            out.operands[1].target = target & 0xffffffffU;
+            note_target_code(out, "pc_relative_target");
+        }
+        // `tbb [rn, rm]` and `tbh [rn, rm, lsl #1]` read a byte or halfword table entry at rn + rm or rn + 2 * rm and
+        // branch forward by twice its value (Arm ARM, TBB, TBH).
+        if ((ctx.name == "t2TBB" || ctx.name == "t2TBH") && ctx.is_reg(0) && ctx.is_reg(1)) {
+            const bool halfwords = ctx.name == "t2TBH";
+            MemoryAccess access;
+            access.direction = AccessDirection::Read;
+            access.base = ctx.regs.get(ctx.reg_id(0));
+            access.index = ctx.regs.get(ctx.reg_id(1));
+            access.scale = halfwords ? 2 : 1;
+            access.index_extend = halfwords ? "lsl" : "";
+            access.index_shift = halfwords ? 1 : 0;
+            access.width_bytes = halfwords ? 2 : 1;
+            access.width_source = "opcode";
+            access.first_operand = 0;
+            access.operand_count = 2;
+            access.decomposed = true;
+            // The PC reads as the address of the instruction plus 4; the entry's address also depends on the index.
+            access.pc_relative = access.base.name == "PC" || access.base.name == "R15";
+            set_operand_role(out, 0, "base", 0);
+            set_operand_role(out, 1, "index", 0);
+            out.memory.push_back(std::move(access));
+            out.memory_incomplete = false;
+        }
+        // The table lookups with three or four table registers name only the first of them.
+        if (bare.starts_with("VTBL") || bare.starts_with("VTBX")) {
+            const bool lookup = bare.starts_with("VTBL");
+            const unsigned registers = bare.ends_with("3") ? 3 : bare.ends_with("4") ? 4 : 0;
+            const unsigned list = ctx.desc.getNumDefs() + (lookup ? 0 : 1);
+            if (registers != 0) {
+                expand_d_list(ctx, out, list, registers, false);
+            }
+        }
+        (void)thumb;
+    }
+
     // The base of the access is the program counter.
     void resolve_pc_relative(const Context& ctx, MemoryAccess& access, bool thumb)
     {
@@ -304,6 +508,8 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
     }
 
     decode_arm_memory(ctx, out, bare, thumb);
+    decode_registers_and_values(ctx, out, bare, thumb);
+    decode_special_forms(ctx, out, bare, thumb);
 
     // `mov pc, lr` decodes to MOVPCLR, whose only operands are the predicate.
     if (bare == "MOVPCLR") {
@@ -349,14 +555,158 @@ void decode_arm(Context& ctx, StructuredInstruction& out)
 }
 
 namespace {
+    llvm::StringRef register_name(Context& ctx, unsigned operand)
+    {
+        return ctx.is_reg(operand) ? llvm::StringRef(ctx.regs.info().getName(ctx.reg_id(operand))) : llvm::StringRef();
+    }
+
+    // `vld1`..`vld4` and `vst1`..`vst4`. The name gives the structure count, the register layout and, for the lane and
+    // replicating forms, the element size; those give the width (Arm ARM, VLD1 to VLD4, VST1 to VST4). A multiple-
+    // structure access moves one to four D registers whole, a lane or replicating one moves one element for each of
+    // the registers in the structure. The three- and four-register `vld1` and `vst1` forms name only the first of
+    // their registers in the MCInst.
+    void decode_neon_structure(
+        Context& ctx, StructuredInstruction& out, MemoryAccess& access, llvm::StringRef bare, unsigned base_operand)
+    {
+        const bool loads = bare.starts_with("VLD");
+        const unsigned count = bare.size() > 3 ? static_cast<unsigned>(bare[3] - '0') : 0;
+        if (count < 1 || count > 4) {
+            return;
+        }
+        llvm::StringRef rest = bare.drop_front(4);
+        const bool lane = rest.starts_with("LN");
+        const bool replicate = rest.starts_with("DUP");
+        uint32_t width = 0;
+        unsigned d_registers = 0;
+        if (lane || replicate) {
+            rest = rest.drop_front(lane ? 2 : 3);
+            // `d8`, `q16`, `d32`: the element size in bits follows the register kind.
+            unsigned bits = 0;
+            if (rest.size() > 1
+                && !rest.drop_front(1).take_while([](char c) { return std::isdigit(c) != 0; }).getAsInteger(10, bits)) {
+                width = count * (bits / 8);
+            }
+        } else if (!rest.empty()) {
+            const char kind = rest[0];
+            const llvm::StringRef after_size
+                = rest.drop_front(1).drop_while([](char c) { return std::isdigit(c) != 0; });
+            if (count == 1) {
+                d_registers = kind == 'q' ? 2 : after_size.starts_with("T") ? 3 : after_size.starts_with("Q") ? 4 : 1;
+            } else if (count == 2) {
+                d_registers = kind == 'q' ? 4 : 2;
+            } else {
+                d_registers = count;
+            }
+            width = d_registers * 8;
+        }
+        if (width != 0) {
+            access.width_bytes = width;
+            access.width_source = (lane || replicate) ? "element" : "list";
+        }
+        if (d_registers > 2 && count == 1) {
+            for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
+                if (index != base_operand && ctx.is_reg(index) && !ctx.is_memory_operand(index)
+                    && register_name(ctx, index).starts_with("D")) {
+                    expand_d_list(ctx, out, index, d_registers, loads);
+                    break;
+                }
+            }
+        }
+        // Post-indexing: `wb_fixed` and `_UPD` with no register step the base by the size of the transfer, the
+        // register forms by Rm.
+        const llvm::StringRef name = ctx.name;
+        const bool updates = name.contains("wb_") || name.ends_with("_UPD");
+        if (updates) {
+            access.writeback = Writeback::PostIndex;
+            bool register_step = name.ends_with("wb_register");
+            if (name.ends_with("_UPD")) {
+                for (unsigned index = base_operand + 1; index < ctx.desc.getNumOperands(); ++index) {
+                    if (ctx.is_reg(index) && ctx.reg_id(index) != 0 && out.operands[index].role.empty()
+                        && !register_name(ctx, index).starts_with("D") && !register_name(ctx, index).starts_with("Q")) {
+                        out.operands[index].role = "writeback_offset";
+                        register_step = true;
+                        break;
+                    }
+                }
+            } else if (register_step) {
+                for (unsigned index = base_operand + 1; index < ctx.inst.getNumOperands(); ++index) {
+                    if (ctx.is_reg(index) && register_name(ctx, index).starts_with("R")) {
+                        out.operands[index].role = "writeback_offset";
+                        break;
+                    }
+                }
+            }
+            if (!register_step && width != 0) {
+                set_writeback_offset(access, static_cast<int64_t>(width));
+            }
+        }
+    }
+} // namespace
+
+namespace {
+    // `ldc` and `stc` and their `l`, `2` and `2l` variants: coprocessor number, coprocessor register, base register and
+    // a word offset. The coprocessor decides how many words move, so the width is that of the first word.
+    bool decode_coprocessor_transfer(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
+    {
+        const bool loads = bare.starts_with("LDC");
+        if (!loads && !bare.starts_with("STC")) {
+            return false;
+        }
+        if (ctx.inst.getNumOperands() < 4 || !ctx.is_imm(0) || !ctx.is_imm(1) || !ctx.is_reg(2) || !ctx.is_imm(3)) {
+            return false;
+        }
+        MemoryAccess access;
+        access.direction = loads ? AccessDirection::Read : AccessDirection::Write;
+        access.width_bytes = 4;
+        access.width_source = "first_word";
+        access.decomposed = true;
+        access.first_operand = 2;
+        access.operand_count = 2;
+        access.base = ctx.regs.get(ctx.reg_id(2));
+        const int64_t raw = ctx.imm(3);
+        set_value(out, 0, ctx.imm(0), "coprocessor");
+        set_value(out, 1, ctx.imm(1), "coprocessor_register");
+        set_operand_role(out, 2, "base", 0);
+        if (bare.ends_with("_PRE") || bare.ends_with("_OFFSET")) {
+            // Addressing mode 5: bit 8 set subtracts, the low eight bits count words.
+            const Packed packed = unpack_mode5(raw);
+            access.displacement = (packed.subtract ? -1 : 1) * packed.amount * 4;
+            set_operand_role(out, 3, "displacement", 0);
+            if (bare.ends_with("_PRE")) {
+                access.writeback = Writeback::PreIndex;
+            }
+        } else if (bare.ends_with("_POST")) {
+            // `postidx_imm8s4`: bit 8 set adds, the low eight bits count words. The access is at the base itself.
+            set_writeback_offset(access, ((raw >> 8) & 1) != 0 ? (raw & 0xff) * 4 : -(raw & 0xff) * 4);
+            access.writeback = Writeback::PostIndex;
+            set_operand_role(out, 3, "writeback_offset", 0);
+        } else {
+            // The unindexed form `[rn], {option}`: the option is a coprocessor field and the address is the base.
+            set_value(out, 3, raw, "coprocessor_option");
+        }
+        if (access.writeback != Writeback::None) {
+            add_register(out.regs_written, access.base, false);
+        }
+        resolve_pc_relative(ctx, access, thumb);
+        out.memory.push_back(std::move(access));
+        return true;
+    }
+} // namespace
+
+namespace {
     void decode_arm_memory(Context& ctx, StructuredInstruction& out, llvm::StringRef bare, bool thumb)
     {
         const llvm::StringRef name = ctx.name;
+        // LLVM leaves the load flag off the Thumb-2 unprivileged loads (`ldrt`, `ldrbt`, `ldrht`, `ldrsht`,
+        // `ldrsbt`), though they read memory like their stores do (Arm ARM, LDRT).
+        if (name_in(name, { "t2LDRT", "t2LDRBT", "t2LDRHT", "t2LDRSHT", "t2LDRSBT" })) {
+            out.may_load = true;
+        }
         if (!out.may_load && !out.may_store) {
             return;
         }
 
-        if (decode_block_transfer(ctx, out, bare)) {
+        if (decode_block_transfer(ctx, out, bare) || decode_coprocessor_transfer(ctx, out, bare, thumb)) {
             return;
         }
         // Coprocessor register moves carry the load and store flags and touch no address.
@@ -370,37 +720,31 @@ namespace {
         const Stem* stem = found != std::end(STEMS) ? found : nullptr;
         MemoryAccess access;
         if (stem == nullptr) {
-            // VLD1..VLD4, VST1..VST4 and coprocessor transfers: address register known, size left open.
+            const bool structure = bare.starts_with("VLD") || bare.starts_with("VST");
+            // VLD1..VLD4 and VST1..VST4: the address register is the memory operand.
             const unsigned fixed = ctx.desc.getNumOperands();
+            unsigned base_operand = fixed;
             for (unsigned index = 0; index < fixed; ++index) {
                 if (ctx.is_memory_operand(index) && ctx.is_reg(index)) {
+                    base_operand = index;
                     access.direction = direction_from_flags(ctx.desc);
                     access.base = ctx.regs.get(ctx.reg_id(index));
                     access.first_operand = static_cast<int32_t>(index);
                     access.operand_count = 1;
-                    access.decomposed = bare.starts_with("VLD") || bare.starts_with("VST");
-                    access.writeback
-                        = ctx.name.find("wb") != llvm::StringRef::npos ? Writeback::PostIndex : Writeback::None;
+                    access.decomposed = structure;
                     set_operand_role(out, index, "base", 0);
                     break;
                 }
             }
-            // VLD1 and VST1 without a lane move whole vector registers, so the register's size is the access size. The
-            // other structure forms de-interleave, and the opcode name does not give the element count: their size
-            // stays open.
-            if ((bare.starts_with("VLD1") || bare.starts_with("VST1")) && bare.find("LN") == llvm::StringRef::npos
-                && bare.find("DUP") == llvm::StringRef::npos) {
-                for (unsigned index = 0; index < ctx.inst.getNumOperands(); ++index) {
-                    if (!ctx.is_reg(index) || ctx.is_memory_operand(index)) {
-                        continue;
-                    }
-                    const RegisterRef& vector = ctx.regs.get(ctx.reg_id(index));
-                    if (vector.valid() && vector.width_bits >= 64 && (vector.name[0] == 'D' || vector.name[0] == 'Q')) {
-                        access.width_bytes = vector.width_bits / 8;
-                        access.width_source = "operand";
-                        break;
-                    }
-                }
+            if (base_operand == fixed) {
+                // Instructions that carry the load or store flag in LLVM's tables and name no address, such as the
+                // parallel additions (`sadd8`), `sel`, `vmsr` and `vmrs`.
+                out.memory_incomplete = false;
+                note_target_code(out, "no_address");
+                return;
+            }
+            if (structure) {
+                decode_neon_structure(ctx, out, access, bare, base_operand);
             }
             out.memory.push_back(std::move(access));
             return;
@@ -509,6 +853,15 @@ namespace {
                     access.scale = packed.subtract ? -1 : 1;
                     access.index_extend = shift_name((raw >> 13) & 7);
                     access.index_shift = static_cast<uint32_t>(packed.amount);
+                    // A shift field of zero means a shift by 32 for `lsr` and `asr`, and the rotate through the carry
+                    // flag by one place (`rrx`) is coded as `ror #0` (Arm ARM, DecodeImmShift).
+                    if (access.index_shift == 0 && (access.index_extend == "lsr" || access.index_extend == "asr")) {
+                        access.index_shift = 32;
+                    } else if (access.index_extend == "rrx") {
+                        access.index_shift = 1;
+                        add_register(out.regs_read, ctx.regs.get(ctx.regs.find("CPSR")), true);
+                    }
+                    set_value(out, start + 2, access.index_shift, "shift_amount", access.index_extend.c_str());
                     if (access.index_shift != 0 && access.scale > 0 && access.index_extend == "lsl") {
                         access.scale = int64_t { 1 } << access.index_shift;
                     }
@@ -526,6 +879,9 @@ namespace {
         // A post-indexed access reaches the base itself, and the offset is the update that follows. A register
         // offset is then no index of the access and stays on as the operand of the update.
         if (access.writeback == Writeback::PostIndex) {
+            if (!access.index.valid() && access.decomposed) {
+                set_writeback_offset(access, access.displacement);
+            }
             access.displacement = 0;
             if (access.index.valid()) {
                 for (unsigned operand = start; operand < start + length; ++operand) {

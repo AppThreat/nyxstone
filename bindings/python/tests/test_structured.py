@@ -1275,19 +1275,6 @@ def test_aarch64_post_index_immediates_are_decoded():
     assert [op.role for op in by_register.operands if op.role == "writeback_offset"] == ["writeback_offset"]
 
 
-if __name__ == "__main__":
-    failures = 0
-    for name, function in sorted(globals().items()):
-        if name.startswith("test_") and callable(function):
-            try:
-                function()
-            except Exception as error:  # noqa: BLE001
-                failures += 1
-                print("FAIL", name, repr(error))
-            else:
-                print("ok  ", name)
-    raise SystemExit(1 if failures else 0)
-
 
 def test_register_tuples_stand_for_their_members():
     # st1 {v0.16b, v1.16b}, [x0] stores both vectors (Arm ARM, ST1 multiple structures); LLVM names the pair Q0_Q1.
@@ -1354,3 +1341,201 @@ def test_ppc_ra_zero_reads_no_register():
     (ld,) = decode("powerpc64le-linux-gnu", "", 0x1000, "080060e8")
     assert regs(ld.regs_read) == set()
     assert ld.memory[0].address == 8
+
+ARM_NEON = "+neon,+vfp4,+dsp"
+ARM_TRIPLE = "armv7-unknown-linux-gnueabihf"
+THUMB_TRIPLE = "thumbv7-unknown-linux-gnueabihf"
+
+
+def arm(hex_bytes, address=0x1000):
+    (insn,) = decode(ARM_TRIPLE, ARM_NEON, address, hex_bytes)
+    return insn
+
+
+def thumb(hex_bytes, address=0x1000):
+    (insn,) = decode(THUMB_TRIPLE, ARM_NEON, address, hex_bytes)
+    return insn
+
+
+def test_arm_neon_lists_of_three_and_four_registers_have_their_full_width():
+    # VLD1 and VST1 (multiple single elements) move every register of the list, 8 bytes for each D register (Arm ARM,
+    # VLD1, VST1). Bytes: vst1.64 {d0-d3}, [r0:256]! (ARM and Thumb), vld1.8 {d0,d1,d2}, vld1.8 {d1-d4}.
+    for insn in (arm("fd0200f4"), thumb("00f9fd02")):
+        assert insn.assembly.startswith("vst1.64")
+        assert access(insn).width_bytes == 32
+        assert regs(insn.regs_read) >= {"r0", "d0", "d1", "d2", "d3"}
+        # With Rm = 1101 the base grows by the size of the transfer (Arm ARM, VST1, "Rm == 13").
+        assert access(insn).writeback.name == "PostIndex" and access(insn).writeback_offset == 32
+    three = arm("0f0620f4")
+    assert access(three).width_bytes == 24
+    assert regs(three.regs_written) == {"d0", "d1", "d2"}
+    four = arm("0f1220f4")
+    assert access(four).width_bytes == 32
+    assert regs(four.regs_written) == {"d1", "d2", "d3", "d4"}
+
+
+def test_arm_neon_lane_and_replicating_forms_have_their_element_width():
+    # VLD1 (single element to one lane) and VLD1 (single element to all lanes) move one element: the size in the
+    # opcode (Arm ARM, VLD1). VLD3 and VLD4 of a lane move one element for each register of the structure. Bytes:
+    # vld1.8 {d0[1]}, [r0]!; vld1.32 {d0[1]}, [r0]; vld1.8 {d0[]}, [r0]!; vld1.16 {d0[], d1[]}, [r0];
+    # vld4.16 {d0[1]-d3[1]}, [r0]; vld3.8 {d0-d2}, [r0].
+    assert access(arm("2d00a0f4")).width_bytes == 1
+    assert access(arm("8f08a0f4")).width_bytes == 4
+    assert access(arm("0d0ca0f4")).width_bytes == 1
+    assert access(arm("6f0ca0f4")).width_bytes == 2
+    assert access(arm("4f07a0f4")).width_bytes == 8
+    assert access(arm("0f0420f4")).width_bytes == 24
+
+
+def test_arm_neon_lane_forms_write_the_base_back():
+    # Rm = 1101 (`!`) adds the transfer size to the base and any other Rm adds that register (Arm ARM, VLD1 single
+    # element to one lane, and VST1). Bytes: vld1.8 {d0[1]}, [r0]!; vld1.8 {d0[1]}, [r0], r2;
+    # vst1.16 {d0[1]}, [r0]!; vld1.8 {d0[]}, [r0], r2.
+    fixed = arm("2d00a0f4")
+    assert access(fixed).writeback.name == "PostIndex" and access(fixed).writeback_offset == 1
+    assert "r0" in regs(fixed.regs_written)
+    by_register = arm("2200a0f4")
+    assert access(by_register).writeback.name == "PostIndex"
+    assert access(by_register).has_writeback_offset is False
+    assert [op.role for op in by_register.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+    store = arm("4d0480f4")
+    assert access(store).writeback_offset == 2
+    replicate = arm("020ca0f4")
+    assert access(replicate).has_writeback_offset is False
+    assert [op.role for op in replicate.operands if op.role == "writeback_offset"] == ["writeback_offset"]
+
+
+def test_arm_coprocessor_transfers_are_decomposed():
+    # LDC and STC address [Rn, #+/-imm8*4] with P and W choosing offset, pre-index and post-index forms (Arm ARM, LDC
+    # (immediate)). The option form [Rn], {option} (P = 0, W = 0, U = 1) does not step the base. Bytes:
+    # ldc p5, c6, [r2, #-448]!; ldc p5, c6, [r12], #-416; stc p5, c6, [r12, #8]; ldcl p5, c6, [r2], #4;
+    # stcl p5, c6, [r12], {5}; ldc2 p5, c6, [r2, #4].
+    pre = arm("706532ed")
+    assert pre.assembly == "ldc p5, c6, [r2, #-448]!"
+    assert (access(pre).direction.name, access(pre).base.asm_name) == ("Read", "r2")
+    assert access(pre).displacement == -448 and access(pre).writeback.name == "PreIndex"
+    assert access(pre).decomposed and access(pre).width_bytes == 4
+    assert "r2" in regs(pre.regs_written)
+    assert [(op.value, op.value_meaning) for op in pre.operands[:2]] == [(5, "coprocessor"), (6, "coprocessor_register")]
+    post = arm("68653cec")
+    assert access(post).displacement == 0 and access(post).writeback.name == "PostIndex"
+    assert access(post).writeback_offset == -416
+    plain = arm("02658ced")
+    assert plain.assembly == "stc p5, c6, [r12, #8]"
+    assert access(plain).direction.name == "Write" and access(plain).displacement == 8
+    assert access(plain).writeback.name == "None_"
+    long_post = arm("0165f2ec")
+    assert access(long_post).writeback_offset == 4 and access(long_post).direction.name == "Read"
+    option = arm("0565ccec")
+    assert option.assembly == "stcl p5, c6, [r12], {5}"
+    assert access(option).writeback.name == "None_" and access(option).displacement == 0
+    assert option.operands[3].value_meaning == "coprocessor_option" and option.operands[3].value == 5
+    unconditional = arm("016592fd")
+    assert unconditional.assembly == "ldc2 p5, c6, [r2, #4]"
+    assert access(unconditional).direction.name == "Read" and access(unconditional).displacement == 4
+    assert access(thumb("95ed0236")).decomposed
+
+
+def test_thumb_unprivileged_loads_access_memory():
+    # LDRT, LDRBT, LDRHT, LDRSHT and LDRSBT read [Rn, #imm8] with the access rights of user code (Arm ARM, LDRT,
+    # encoding T1). Bytes: ldrt r0, [r1, #4]; ldrbt r0, [r1]; ldrsht r0, [r1, #3]; ldrsbt r0, [r1, #2].
+    for hex_bytes, width, displacement in (("51f8040e", 4, 4), ("11f8000e", 1, 0), ("31f9030e", 2, 3), ("11f9020e", 1, 2)):
+        insn = thumb(hex_bytes)
+        assert insn.may_load
+        assert (access(insn).direction.name, access(insn).base.asm_name) == ("Read", "r1")
+        assert (access(insn).width_bytes, access(insn).displacement) == (width, displacement)
+        assert insn.memory_incomplete is False
+
+
+def test_thumb_table_branches_read_the_table_entry():
+    # TBB reads the byte at Rn + Rm and TBH the halfword at Rn + 2 * Rm (Arm ARM, TBB, TBH). With Rn = PC the table
+    # follows the instruction. Bytes: tbb [r0, r1]; tbh [r0, r1, lsl #1]; tbb [pc, r1].
+    tbb = thumb("d0e801f0")
+    assert tbb.assembly == "tbb [r0, r1]"
+    assert (access(tbb).base.asm_name, access(tbb).index.asm_name) == ("r0", "r1")
+    assert (access(tbb).scale, access(tbb).width_bytes, access(tbb).direction.name) == (1, 1, "Read")
+    tbh = thumb("d0e811f0")
+    assert (access(tbh).scale, access(tbh).width_bytes) == (2, 2)
+    assert access(thumb("dfe801f0")).pc_relative
+    assert tbb.memory_incomplete is False
+
+
+def test_arm_instructions_without_an_address_have_no_access():
+    # SADD8, SEL, VMSR and VMRS touch registers only (Arm ARM, SADD8, SEL, VMSR, VMRS); LLVM's tables carry a load flag
+    # on them. Bytes: sadd8 r0, r1, r2 (ARM and Thumb); sel r0, r1, r2; vmsr fpscr, r0; vmrs r0, fpscr.
+    for insn in (arm("920f11e6"), arm("b20f81e6"), thumb("81fa02f0"), arm("100ae1ee"), arm("100af1ee")):
+        assert insn.memory == []
+        assert insn.memory_incomplete is False
+
+
+def test_arm_adr_has_a_resolved_target():
+    # ADR adds the offset to Align(PC, 4), the PC being the address plus 4 in Thumb state (Arm ARM, ADR). At 0x1000,
+    # `adr r0, #16` (04a0) is at 0x1004 + 16 and `adr.w r0, #-16` (aff21000) at 0x1004 - 16.
+    assert thumb("04a0").operands[1].target == 0x1014
+    assert thumb("aff21000").operands[1].target == 0x0FF4
+    assert thumb("04a0").operands[1].kind.name == "PcRelative"
+
+
+def test_arm_status_registers_are_read_and_written():
+    # MRS reads the CPSR or, with R set, the SPSR; MSR writes them (Arm ARM, MRS, MSR (immediate)); RRX shifts the
+    # carry flag in (Arm ARM, RRX); the exception-return LDM restores the CPSR from the SPSR. Bytes:
+    # mrs r0, apsr; mrs r0, spsr; msrle CPSR_fxc, #imm; msrhi SPSR_fsc, #imm; add r0, r1, r2, rrx;
+    # ldm r6!, {r0, r7, pc}^; ldm r6, {r0, r1}^.
+    assert "cpsr" in regs(arm("00000fe1").regs_read)
+    assert "spsr" in regs(arm("00004fe1").regs_read)
+    assert "cpsr" in regs(arm("17f72bd3").regs_written)
+    spsr_write = arm("54f76d83")
+    assert "spsr" in regs(spsr_write.regs_written) and "cpsr" not in regs(spsr_write.regs_written)
+    assert "cpsr" in regs(arm("620081e0").regs_read)
+    assert "cpsr" in regs(arm("674051e0").regs_read)
+    exception_return = arm("8180f6e8")
+    assert {"cpsr"} <= regs(exception_return.regs_written) and "spsr" in regs(exception_return.regs_read)
+    assert "cpsr" not in regs(arm("0300d6e8").regs_written)
+
+
+def test_arm_vtbx_lists_every_table_register():
+    # VTBX with three table registers reads d12, d13 and d14 (Arm ARM, VTBL, VTBX). Bytes: vtbx.8 d17, {d12-d14}, d29.
+    insn = thumb("fcff6d1a")
+    assert regs(insn.regs_read) == {"d17", "d12", "d13", "d14", "d29"}
+
+
+def test_arm_immediates_and_shifts_are_decoded():
+    # A modified immediate is an 8-bit value rotated right by twice the 4-bit field (Arm ARM, ARMExpandImm); a
+    # register-shifted operand has its shift decoded, with a shift field of 0 meaning 32 for LSR and ASR and ROR #0
+    # meaning RRX (Arm ARM, DecodeImmShift). Bytes: movlt sp, #116, #26 (116 ror 26 = 7424); mvnlo r7, #21, #30
+    # (21 ror 30 = 84); add r0, r1, r2, rrx; ldr r0, [r1, -r2, asr #32]; ldr r0, [r1, r2, lsr #32];
+    # ldr r0, [r1, r2, rrx].
+    first = arm("74dda0b3").operands[1]
+    assert (first.value, first.value_meaning) == (7424, "rotated_immediate")
+    assert arm("157fe033").operands[1].value == 84
+    rrx = arm("620081e0").operands[3]
+    assert (rrx.shift, rrx.value, rrx.value_meaning) == ("rrx", 1, "shift_amount")
+    asr = access(arm("420011e7"))
+    assert (asr.index_extend, asr.index_shift) == ("asr", 32)
+    lsr = access(arm("220091e7"))
+    assert (lsr.index_extend, lsr.index_shift) == ("lsr", 32)
+    memory_rrx = arm("620091e7")
+    assert access(memory_rrx).index_extend == "rrx" and "cpsr" in regs(memory_rrx.regs_read)
+
+
+def test_arm_post_index_offsets_are_decoded():
+    # A post-indexed access is at the base and the base then changes by the offset (Arm ARM, LDR (immediate), A1;
+    # LDRT). Bytes: ldr r0, [r1], #4; strge pc, [r5], #-2470; ldrt r0, [r1], #4; ldrsh r0, [r1], -r2.
+    ldr = arm("040091e4")
+    assert access(ldr).displacement == 0 and access(ldr).writeback_offset == 4
+    assert access(arm("a6f905a4")).writeback_offset == -2470
+    assert access(arm("0400b1e4")).writeback_offset == 4
+    assert access(arm("f20011e0")).has_writeback_offset is False
+
+if __name__ == "__main__":
+    failures = 0
+    for name, function in sorted(globals().items()):
+        if name.startswith("test_") and callable(function):
+            try:
+                function()
+            except Exception as error:  # noqa: BLE001
+                failures += 1
+                print("FAIL", name, repr(error))
+            else:
+                print("ok  ", name)
+    raise SystemExit(1 if failures else 0)
