@@ -165,8 +165,16 @@ Each result carries:
   that a consumer can tell the two apart.
 
 `unpredictable` is set for the encodings that the architecture manual calls UNPREDICTABLE (ARM `vld3` and `vld4` with
-the PC as base and a base update, ARM multiplies that write the PC, NEON register lists that run past d31), which also
-have `unpredictable` in `target_code`. The x86 `ud0`, `ud1` and `ud2` raise #UD at decode: they have no memory access
+the PC as base, ARM multiplies that write the PC, NEON register lists that run past d31, ARM `ldm`, `ldrex`, `strex`,
+register-offset and base-update forms with a PC or overlapping register, `blx pc`, T32 `ldm` with LR and PC, AArch64
+`stxr` with its status register equal to a data or base register, PowerPC `bcctr` with BO bit 2 clear), which also
+have `unpredictable` in `target_code`. Other `target_code` entries added in this release are `count_register` (x86
+`loop`, `jcxz`), `jump_region` (MIPS `j`, `jal`), `absolute_target` (RISC-V `jalr` from `x0`), `fp_state` (RISC-V `frm`
+and `fflags`), `q_flag` (ARM saturating arithmetic), `pstate_svcr` (AArch64 `smstart`, `smstop`) and `fpsr_flags`
+(AArch64 floating-point instructions that write FPSR). Branch targets wrap at 32 bits on 32-bit targets. x86 `fxsave`,
+`xsave` and `fnsave` write and the restore forms read, with widths 512, 108 (94 with a 16-bit operand size) and, for
+`fnstenv` and `fldenv`, 28 (14); `xsave` and `xrstor` have no fixed width. PowerPC `mfspr` and `mtspr` carry the SPR number with
+`value_meaning` `special_purpose_register`. The x86 `ud0`, `ud1` and `ud2` raise #UD at decode: they have no memory access
 and no load or store flag even with a memory-form ModRM byte, and the base and index registers are not read.
 `memory_incomplete` is set when an opcode loads or stores and this library does not decompose its address. The
 zero register (`xzr`, MIPS `$zero`, RISC-V `x0`) and x86's `eiz` never appear in the register lists. `structured_to_dict`
