@@ -1,0 +1,30 @@
+bindings/python/tests/test_structured.py
+  s_d0f1d1015fe797::t_a27d5be109c6cd 1345-1529
+  s_d0f1d1015fe797::t_2deb7115a38359 1344,1530-1541
+src/StructuredARM.cpp
+  s_d0f1d1015fe797::t_1d870088575a6f 700-702
+  s_d0f1d1015fe797::t_919da0a0543a7e 856-862
+  s_d0f1d1015fe797::t_8fc52f81952dba 385-431,433
+  s_d0f1d1015fe797::t_921a07902ce71a 434,436,645-694,704
+  s_d0f1d1015fe797::t_413081a04ef265 882
+  s_d0f1d1015fe797::t_d590247ed4f48b 561-630,632-644,724,726,729,734,739-745,863,884
+  s_d0f1d1015fe797::t_4f2e31a790cc04 557-560,631
+  s_d0f1d1015fe797::t_18143e77e37ce1 19,235-384,432
+  s_d0f1d1015fe797::t_6f091854513bb3 435,437,511-512,695,703,709,723,746-747,864,883
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c5f58f1234fd4e68ba7f83493779d12fb69af228",
+  "prompts": {},
+  "sessions": {
+    "s_d0f1d1015fe797": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "625b38c5-1197-4b38-aefb-92e3fad2c5d7",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
